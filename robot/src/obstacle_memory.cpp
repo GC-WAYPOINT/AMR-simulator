@@ -17,7 +17,8 @@ void ObstacleMemory::update(double dt, double x, double y, double sensor_range,
         auto it = items_.find(o.obstacle_id);
         if (it == items_.end()) {
             Item item{o, o.x, o.y, 0.0, config.base_ttl};
-            item.moving = o.source == ObstacleSource::SIM || o.target.has_value();
+            // 다른 로봇은 서 있어도 언제든 움직이므로 기억하지 않는다 (센서 범위 안에서만 안다)
+            item.moving = o.source == ObstacleSource::SIM || o.source == ObstacleSource::ROBOT || o.target.has_value();
             items_.emplace(o.obstacle_id, std::move(item));
             continue;
         }

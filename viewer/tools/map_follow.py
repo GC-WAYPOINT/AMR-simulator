@@ -51,7 +51,7 @@ def _label_from_manifest(path: Path, uid: str) -> str:
     try:
         m = json.loads((path / "manifest.json").read_text(encoding="utf-8"))
         if m.get("site_id") and m.get("map_id"):
-            return f"{m['site_id']} / {m['map_id']}"
+            return f"{m['site_id']} / {m.get('name') or m['map_id']}"
     except (OSError, ValueError):
         pass
     return uid
@@ -137,7 +137,7 @@ class MapResolver:
                     continue  # 번들은 평평한 파일 목록이다. 경로가 섞이면 버린다
                 (target / name).write_bytes(z.read(name))
         log.info("맵 %s@%s: FMS 에서 받음 (%s / %s, %d KB)", uid, ver, site_id, map_id, len(data) // 1024)
-        return ResolvedMap(uid, version, MapModel.load(target / "fms_map.json"), f"{site_id} / {map_id}")
+        return ResolvedMap(uid, version, MapModel.load(target / "fms_map.json"), _label_from_manifest(target, uid))
 
     def _get_json(self, path: str):
         with urllib.request.urlopen(f"{self.fms_url}{path}", timeout=self.timeout) as r:

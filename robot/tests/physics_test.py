@@ -5,7 +5,7 @@
 mosquitto 를 자체 포트(18851, 쓰는 중이면 빈 포트)로 띄우므로 이미 떠 있는 브로커와 부딪히지 않는다. 로봇 로그와 기록 CSV 는 임시 폴더에 남는다.
 AMR_TEST_TIME_SCALE=N 이면 로봇을 N 배속으로 돌린다 (기본 1). 헬퍼(Robot, 브로커, check)는 simharness.py 에 있다.
 """
-import json, math, os, re, shutil, signal, subprocess, sys, time
+import json, math, os, re, shutil, signal, subprocess, sys, tempfile, time
 
 import paho.mqtt.client as mqtt
 
@@ -879,11 +879,44 @@ def test_script():
     r.stop()
 
 
+def test_work_zone():
+    """작업 전용 구역(type=work): 지나가는 오더는 돌아가고(장애물 우회 중에도), 안의 목적지는 들어가며, 안에서는 빠져나온다."""
+    d = tempfile.mkdtemp(prefix="work_zone_", dir=SCR)
+    for name in ("fms_map.json", "edited_navi_gridmap.png"):
+        shutil.copy(f"{REPO}/maps/empty_hall1/{name}", d)
+    with open(f"{d}/annotations.json", "w") as f:
+        json.dump({"zones": [{"zone_id": "w1", "type": "work", "polygon": [
+            {"x": 18, "y": 4}, {"x": 22, "y": 4}, {"x": 22, "y": 8}, {"x": 18, "y": 8}]}]}, f)
+
+    def gap(x, y):   # 몸체 중심에서 구역까지 거리 (안이면 0)
+        return math.hypot(max(abs(x - 20) - 2, 0.0), max(abs(y - 6) - 2, 0.0))
+
+    r = Robot("W1", 3, 6, mapfile=f"{d}/fms_map.json")
+    r.order("w1", ["30,6,0"])
+    s = r.wait(lambda s: s["pose"]["x"] > 13, 30)
+    if s is not None:   # 돌아가는 쪽에 상자를 놓아 구역 옆에서 로컬 우회를 시킨다
+        _place("W1", 20, 3.4 if s["pose"]["y"] < 6 else 8.6, 0.8, 0.6)
+    s = r.idle_done("w1", 90)
+    p = r.pose()
+    with r.lock:
+        mingap = min(gap(x, y) for _, x, y in r.truths)
+    check("work zone: pass-through order arrives", s is not None and dist((p["x"], p["y"]), (30, 6)) < 0.05 and r.state["state"] == "IDLE", f"pose={p}")
+    check("work zone: body never enters the zone (center gap > 0.15 m)", mingap > 0.15, f"min gap={mingap:.3f} m")
+    _clear("W1")
+    for oid, goal in (("w2", (20, 6)), ("w3", (3, 6))):
+        r.order(oid, [f"{goal[0]},{goal[1]},0"])
+        s = r.idle_done(oid, 90)
+        p = r.pose()
+        name = "enters to a goal inside" if oid == "w2" else "leaves from inside"
+        check(f"work zone: {name}", s is not None and dist((p["x"], p["y"]), goal) < 0.05 and r.state["state"] == "IDLE", f"pose={p} errors={r.state.get('errors')}")
+    r.stop()
+
+
 ALL = {
     "move": test_move, "straight": test_straight, "dock": test_dock_park, "collision": test_collision,
     "default": test_default_localized, "script": test_script, "curve": test_curve, "lazy": test_lazy_plan,
     "pause": test_pause_cancel, "ghost": test_ghost_start, "lowfric": test_low_friction, "slip": test_normal_slip_small,
-    "loop": test_loop_map, "longrun": test_longrun, "obstacle": test_obstacle, "collide_obstacle": test_collide_obstacle, "robots": test_robots, "world": test_world, "reroute": test_reroute, "memory": test_memory, "shortcut": test_shortcut, "navigation": test_navigation, "detour": test_detour, "detour_clear": test_detour_clear, "zone": test_zone_obstacles, "dockint": test_dock_interrupt, "gui": test_gui_offscreen, "topic": test_physics_topic, "estimate": test_estimated_pose, "localization": test_localization, "unlocalized": test_unlocalized, "charger": test_charger, "battery": test_battery, "battery_model": test_battery_model,
+    "loop": test_loop_map, "longrun": test_longrun, "obstacle": test_obstacle, "collide_obstacle": test_collide_obstacle, "robots": test_robots, "world": test_world, "reroute": test_reroute, "memory": test_memory, "shortcut": test_shortcut, "navigation": test_navigation, "detour": test_detour, "detour_clear": test_detour_clear, "zone": test_zone_obstacles, "dockint": test_dock_interrupt, "gui": test_gui_offscreen, "topic": test_physics_topic, "estimate": test_estimated_pose, "localization": test_localization, "unlocalized": test_unlocalized, "charger": test_charger, "battery": test_battery, "battery_model": test_battery_model, "workzone": test_work_zone,
 }
 
 if __name__ == "__main__":

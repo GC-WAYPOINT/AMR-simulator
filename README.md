@@ -89,6 +89,11 @@ localhost:1883). `scripts/launch.sh`는 리포 루트 `maps/`에서 맵을 찾�
   실험·학습 데이터용 예시(값은 추정, 예비 관측 후 조정): `--battery-accel-drain 0.03 --battery-load-factor 0.3 --battery-variation 0.08`.
 - 복도 중앙 주행(기본 켜짐): `--no-center-path`, `--center-weight`, `--center-reach`. 재현용 `--seed`, `--obstacle-seed`, `--map-cache`.
 - 맵 `annotations.json` 의 점유 구역(occupancy)과 노드 `allowed_zone_ids` 가 있으면 허가 없는 구역을 피하고, 직선 이동이 막히면 `TRAFFIC_BLOCKED`.
+- 작업 전용 구역(`annotations.json` 의 `type=work`, 다각형): 지나가는 경로는 구역을 피한다. 구간의 **목적지나 출발 위치가 구역 안**일 때만
+  그 구역에 들어간다 (안의 location 으로 가기, 작업 뒤 빠져나오기). 구역 + 로봇 반폭을 막는다. 다른 길이 없으면 `NO_PATH`.
+  장애물 우회/재경로에도 같게 적용한다. `STRAIGHT`/`DOCK` 직선 진입·탈출은 검사하지 않는다. 정적 grid 에 굽지 않으므로
+  이 기능이 없는 구버전 클라이언트는 구역을 무시한다. 직접 시험하려면 맵 폴더에 `annotations.json` 을 만든다:
+  `{"zones":[{"zone_id":"w1","type":"work","polygon":[{"x":18,"y":4},{"x":22,"y":4},{"x":22,"y":8},{"x":18,"y":8}]}]}`
 
 ### 직선 이동 / 도킹 / 주차 액션
 
@@ -135,7 +140,7 @@ build/bin/send_order AMR-001 --path 14.75,5,3.14159 --order-id p1 --action PARK 
 
 센서 반경(기본 3 m) 안에서 동적 장애물이 경로를 막으면, 서지 않고 달리면서 로봇 중심 반경 5 m 창에서 우회 경로를 다시 계획해 갈아탄다(`--local-plan-radius`, `--local-plan-rate`).
 우회로가 반대편으로 돌아 들어가 목적지 쪽을 먼저 지나게 되면, 장애물 뒤 합류점까지 갔다 되돌아오지 않고 정상 경로의 뒤쪽 지점으로 바로 간다.
-센서 반경을 벗어난 정지 장애물은 `--obstacle-memory` 초(기본 30, 0=끔) 동안 기억해 계획에 포함한다 (갈림길 왕복 방지). 센서 반경 안에서 안 보이면 치워진 것으로 보고 바로 잊고, 움직이는 장애물은 기억하지 않는다. 만료 뒤 같은 자리에서 다시 보이면 기억 시간이 2배(최대 `--obstacle-memory-max` 300 s)가 된다.
+센서 반경을 벗어난 정지 장애물은 `--obstacle-memory` 초(기본 30, 0=끔) 동안 기억해 계획에 포함한다 (갈림길 왕복 방지). 센서 반경 안에서 안 보이면 치워진 것으로 보고 바로 잊고, 움직이는 장애물과 다른 로봇은 기억하지 않는다(센서 반경 안에서만 안다). 만료 뒤 같은 자리에서 다시 보이면 기억 시간이 2배(최대 `--obstacle-memory-max` 300 s)가 된다.
 장애물이 사라지면 원래 경로로 복귀한다. 우회로가 창 안에 없으면 구간 전체를 장애물을 반영해 다시 계획해서 다른 길로 가고(1 초 간격 재시도), 길이 아예 없으면 막힌 지점 앞에서 서서 기다리다가 치워지면 간다.
 장애물은 현재 감지된 위치만 쓰고 이동을 예측하지 않는다(가로지르는 장애물에는 늦게 반응할 수 있다). 구조는 CLAUDE.md "장애물 우회".
 
@@ -460,7 +465,8 @@ build/bin/robot_client --id AMR-001 --map maps/factory_angled/fms_map.json --x 9
 ## 맵 동기화 (SET_MAP 다운로더)
 
 FMS 에 로봇이 등록돼 있으면, 접속 후 FMS 가 `fms/v1/{id}/instant` 로 `SET_MAP`
-(params: `map_id`=map_uid, `map_version`, `url`) 을 보낸다. 로봇은:
+(params: `map_id`=map_uid, `map_version`, `url`) 을 보낸다. `map_uid` 는 FMS 가 맵 업로드 때 발급한
+UUID 다. 로봇은:
 
 1. `url` 로 번들 zip 을 HTTP GET (`curl`), `--map-cache DIR` (기본 `map_cache/`)
    밑 `<map_uid>/` 에 압축해제 (`unzip`). manifest 의 version 이 이미 캐시에 있는

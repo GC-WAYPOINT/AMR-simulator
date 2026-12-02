@@ -8,6 +8,13 @@
 | `sites/synth3.json` | synth3 현장 스펙: 점유 존 3개(gate 별 대기·출구 node), 작업 지점 W/E-01~05, 주차 P-W/E1~3, 충전기 C-W/C-E, 로봇 시작 자리 |
 | `provision.py` | 스펙을 FMS REST 로 등록 (현장 → 맵 업로드·활성화 → 존 → 충전기 → 목적지 → 로봇). `--no-zones` = 조건 ① |
 | `smoke_synth3.py` | 격리 브로커·FMS(빈 포트, 임시 데이터 폴더) + 로봇 2대로 주 통로 양방향 동시 주문 1회. 종료 코드 0 = 통과 |
+| `stress_learn_vendor.py` | 학습용벤더(learn_vendor) cleanroom 연속 운전 시험 (로봇 N대, 상차 → 하차, 하차 칸 배정기) + 실제 FMS 에 배치 반영(`setup`). 아래 절 |
+| `check_learn_vendor_routes.py` | learn_vendor zone 안을 FMS `ZonePlanner` 로 오프라인 검사 (경로 거절·존별 통과 빈도, 수십 초) |
+| `learn_vendor_zones/*.json` | 시험한 zone 안 v1(원안)~v26 (v26_airshower = 문 2·3 에어샤워 감속, AI 적용 실험 조건). 1 배속은 v16_final, **1.2 m/s·2 배속 연속 운전은 v22_fast** (v16 + 남쪽 틈·복도 띠·하차 칸 앞 감속 구역) |
+| `analyze_congestion.py` | AI-1 검증: 운행 폴더들의 배정 스냅샷 → 존 입구 대기 시간 예측, 예약 수 규칙 vs 회귀 트리 MAE (운행 단위 교차검증). scikit-learn 필요 |
+| `door_policy.py` | AI 적용 실험: 하차 구역 진입 문(문 2 / 문 3 우회) 선택 정책 `train`(도착 시간 모델) / `compare`(처리량·대기 비교) / `refeature`(문 통과 특징 재계산). scikit-learn 필요 |
+| `route_counterfactual.py` | AI-1 예측을 우회 결정에 썼을 때의 대기 감소를 실제 기록으로 오프라인 계산 (문 2 고정 / 항상 우회 / 규칙 / AI / 오라클) |
+| `learn_vendor_ai_feasibility.md` | **원래 목표(AI 로 규칙 기반 FMS 의 병목·대기 감소) 검토와 실측 결과 보고서** (2026-12-01) |
 
 ```bash
 .venv/bin/python experiments/smoke_synth3.py --viewer            # 점유 존 관제: 한 대가 대기 node 에서 기다렸다 진입
@@ -29,6 +36,39 @@
 - 조건 ① (`--no-zones`): 두 작업 성공(109 초). 주 통로에서 3 m 거리로 마주치자 둘 다 상대를 장애물로 보고 남쪽 통로로 동시에 우회,
   거기서 다시 마주쳐 또 우회했다. 영구 교착이 아니라 "서로 피하다 시간 낭비"(대칭 우회)다. 대수가 늘면 충돌·교착이 섞일 수 있다(추정).
 
+## learn_vendor 연속 운전과 AI 검증 (2026-12-01)
+
+`stress_learn_vendor.py run` 은 실제 FMS 데이터(`../AMR-fms/fms_server/maps`)를 임시 폴더에 복사해 격리 FMS·브로커(빈 포트)를 띄우고
+로봇 N 대에 상차 → (하차 대기 지점) → 하차 칸 작업을 계속 낸다. 실제 FMS(8000)는 건드리지 않는다. 결과는 `logs/stress_<시각>/`
+(`events.json` FMS 이벤트, `summary.json`, 문 선택 정책이면 `decisions.json`).
+
+```bash
+# 결론 설정: 1.2 m/s, 2 배속, 배터리 소모 1/3, 위치보정 20 Hz (리포 루트에서, 20 분 = 시뮬 40 분)
+.venv/bin/python experiments/stress_learn_vendor.py run --robots 10 --minutes 20 --oneway-doors --auto-reset --separate \
+  --no-stop-on-deadlock --seed 2 --zones experiments/learn_vendor_zones/v22_fast.json --time-scale 2 \
+  --battery-drain-scale 0.3333 --robot-extra "--loc-rate 20 --loc-gain 0.3" [--door-policy door2|random|rule|model:파일.joblib]
+
+# AI 검증 (scikit-learn 이 든 venv 따로: python3 -m venv /tmp/aivenv && /tmp/aivenv/bin/pip install scikit-learn joblib)
+/tmp/aivenv/bin/python experiments/analyze_congestion.py logs/stress_A logs/stress_B ...     # AI-1 대기 예측 MAE
+/tmp/aivenv/bin/python experiments/door_policy.py train logs/stress_R1 ... --out /tmp/door.joblib
+/tmp/aivenv/bin/python experiments/door_policy.py compare door2:logs/stress_X random:logs/stress_Y model:logs/stress_Z
+```
+
+| 옵션 | 뜻 |
+|---|---|
+| `--max-velocity`, `--max-acceleration` | 로봇 속도·가속 (기본 1.2 m/s). 2.5 m/s 는 정면 충돌이 남아 쓰지 않는다 (보고서) |
+| `--time-scale N` | 로봇 `--time-scale` 과 하차 대기 wait 길이를 같이 바꾼다. 처리량은 `per_sim_hour`(시뮬 시간당) 로 본다 |
+| `--battery-drain-scale` | 배터리 idle/move 소모율 배수 |
+| `--robot-extra "..."` | 로봇 인자 추가 (빠를 때 `--loc-rate 20 --loc-gain 0.3` 필수: 기본 5 Hz 면 추정이 0.5 m 넘게 벌어져 보정이 거절되고 벽에 박는다) |
+| `--auto-reset` / `--separate` | 오류 10 초 뒤 RESET_ERROR / 로봇끼리 충돌("hit robot")이면 리셋 전에 한쪽을 빈 자리로 순간이동 (겹친 채 대기 lease 를 쥐고 서 있어 전체가 멈추는 것 방지) |
+| `--door-policy` | `--oneway-doors` 때 하차 구역 진입 문 선택. door2 고정 / random / rule(앞 줄 × 통과 간격 + 거리) / model(도착 시간 예측) |
+| `--map` | 복사할 맵. cleanroom(기본) / cleanroom2(실제 FMS 에 올린 시험 구성, 위치 접두 `C2 ` 를 복사본에서 뗀다). 문 zone 은 이름으로 찾는다 |
+| `--stuck-s` | 이 시간 동안 완료가 없으면 멈춘다 (운행 시작부터 센다. 20 대는 첫 완료까지 5 분 넘게 걸려 600 으로 둔다) |
+
+결과 요약 (상세와 해석은 `learn_vendor_ai_feasibility.md`): 10 대 연속 운전 6 회(seed 1~6) 교착 0, 시뮬 시간당 76~84 건.
+AI-1 대기 예측 MAE 규칙 8.30 초 → AI 5.08 초 (+39%, 기준 +20% 통과). 문 3 우회를 열면 문 대기 −40% 지만 무작위 선택도 같았고 처리량은 그대로였다 (모델 정책도 무작위와 구분 안 됨). 병목은 하차 칸 배정 대기(로봇 시간 45%)로 본다. 문이 병목인 조건(v26_airshower)에서는 AI 모델이 문 2 고정보다 처리량 +7.5%, 문 앞 대기 −43% (보고서 추가 절).
+**cleanroom2 20 대, 설계서 절차(수집 → 학습 → AI 운행, seed 3 쌍)** (2026-12-02): AI-1 MAE +28%, AI 문 선택 운행의 문 앞 대기 −27%(3 쌍 모두 감소), 처리량 +11%(1 쌍은 감소, 유의하지 않음), 교착 0 → 1 회.
+
 ## factory 맵 3종 현장 편집 (사람이 직접)
 
 `maps/factory_cleanroom`, `factory_angled`, `factory_textile` 은 점유 존·작업 지점을 사람이 FMS 웹 UI 에서 찍는다.
@@ -38,7 +78,7 @@
 .venv/bin/python experiments/export_site.py cleanroom      # 찍은 것을 experiments/sites/factory_cleanroom.json 으로 저장 + 규칙 검사
 ```
 
-현장 이름은 `cleanroom` / `angled` / `textile`, 맵은 `floor-1`. 웹 UI 의 실시간 맵에서 구역(점유 존 + gate), 목적지, 도킹 스테이션을 추가한다 (웹 입력 각도는 도).
+현장 이름은 `cleanroom` / `angled` / `textile`, 맵 이름은 `floor-1`(맵 id 는 FMS 가 발급하는 UUID). 웹 UI 의 실시간 맵에서 구역(점유 존 + gate), 목적지, 도킹 스테이션을 추가한다 (웹 입력 각도는 도).
 MQTT 는 빈 포트(18890)라 1883 의 실제 로봇과 섞이지 않는다. 로봇 없이 편집만 한다.
 
 찍는 규칙 (`export_site.py` 가 검사한다. 오류가 있으면 고치고 다시 내보낸다):

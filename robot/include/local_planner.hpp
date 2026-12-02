@@ -46,7 +46,7 @@ public:
 
     std::optional<std::vector<LpPoint>> rejoin(
         const MapModel& map, LpPoint pos, const std::vector<LpPoint>& nominal, size_t progress,
-        double robot_width, const SmoothParams* smooth);
+        double robot_width, double robot_length, const std::vector<std::string>& allowed, const SmoothParams* smooth);
 
     // 계획 시간 통계 (ms). 20 회마다 로그로 남긴다.
     double p95_ms() const;

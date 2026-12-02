@@ -77,6 +77,7 @@ ZONE_COLORS = {
     "occupancy": QColor(89, 200, 190),  # 한 대씩 통과하는 점유 존
     "elevator": QColor(171, 154, 238), # 엘리베이터 구역 — 보라 (표시 전용)
     "slow": QColor(255, 159, 10),      # 감속 구역 — 주황
+    "work": QColor(201, 214, 90),      # 작업 전용 구역 — 연두 (로봇이 annotations.json 으로 직접 읽는다)
     "oneway": QColor(10, 132, 255),    # 일방통행 — 파랑
 }
 ZONE_DEFAULT_COLOR = QColor(154, 160, 166)  # 모르는 타입 — 회색

@@ -62,7 +62,7 @@ std::vector<std::pair<double, double>> smooth_polyline(
 // 팽창 코어 (시험용으로 공개). grid 값 2 = FREE. 반지름 radius_px 원판 안에 비-FREE 칸이 있는 칸을 0 으로 만든다.
 std::vector<uint8_t> inflate_grid(const std::vector<uint8_t>& grid, int w, int h, int radius_px);
 
-// 정적 팽창 grid (2 = 주행 가능, 복사 없음, 교통 구역/동적 장애물 미반영). 맵당 로봇 반폭별로 캐시된다.
+// 정적 팽창 grid (2 = 주행 가능, 복사 없음, 점유/작업 전용 구역과 동적 장애물 미반영). 맵당 로봇 반폭별로 캐시된다.
 const std::vector<uint8_t>& static_planning_grid(const MapModel& map_model, double robot_width);
 
 // 로컬 계획: center 반경 radius_m 의 창만 잘라 (정적 팽창 + 감지된 장애물 사각형[+반폭] + 허가 없는 구역) A* 를 돈다.

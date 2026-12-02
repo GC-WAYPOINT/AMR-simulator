@@ -635,9 +635,8 @@ bool OrderExecutor::handle_obstacles(double dt, const std::vector<DynamicObstacl
         since_local_plan_ = 0.0;
         leg_progress_ = lp_advance_progress(leg_nominal_, leg_progress_, pos);
         if ((centerline.enabled || path_refine.enabled) && !clearance_) clearance_ = std::make_unique<ClearanceField>(*map);
-        const auto& allowed = nodes_[segment_.back()].allowed_zone_ids;
         auto t0 = std::chrono::steady_clock::now();
-        auto path = local_planner.detour(*map, pos, leg_nominal_, leg_progress_, rects, robot_width, robot_length, &allowed,
+        auto path = local_planner.detour(*map, pos, leg_nominal_, leg_progress_, rects, robot_width, robot_length, &leg_allowed_,
                                          clearance_.get(), &centerline, smooth_enabled ? &smooth : nullptr);
         local_planner.record(robot_id, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
         if (path) {
@@ -687,7 +686,8 @@ void OrderExecutor::restore_nominal() {
     double vx = b.first - a.first, vy = b.second - a.second, len2 = vx * vx + vy * vy;
     double u = len2 > 0 ? std::clamp(((pos.first - a.first) * vx + (pos.second - a.second) * vy) / len2, 0.0, 1.0) : 0.0;
     if (std::hypot(a.first + u * vx - pos.first, a.second + u * vy - pos.second) < 0.15) return;  // 이미 정상 경로 위
-    auto path = local_planner.rejoin(*map, pos, leg_nominal_, leg_progress_, robot_width, smooth_enabled ? &smooth : nullptr);
+    auto path = local_planner.rejoin(*map, pos, leg_nominal_, leg_progress_, robot_width, robot_length, leg_allowed_,
+                                     smooth_enabled ? &smooth : nullptr);
     if (path) {
         kinematics.set_path(*path, smooth_enabled);
         kinematics.set_final_theta(nodes_[segment_.back()].position.theta);
@@ -919,7 +919,13 @@ std::vector<std::pair<double, double>> OrderExecutor::plan_segment_path(
     std::pair<double, double> start = {kinematics.x, kinematics.y};
     for (size_t k = 0; k < targets.size(); ++k) {
         const auto& target = targets[k];
-        const auto& allowed = nodes_[segment_[k]].allowed_zone_ids;
+        if (!dynamic_obstacles) {  // 새 구간: 열어 줄 구역을 정한다
+            const auto& node = nodes_[segment_[k]];
+            leg_allowed_ = node.allowed_zone_ids;
+            for (auto& id : map->open_work_zones(start, {target, {node.position.x, node.position.y}}, robot_width))
+                leg_allowed_.push_back(id);
+        }
+        const auto& allowed = leg_allowed_;
         if ((centerline.enabled || path_refine.enabled) && !clearance_) clearance_ = std::make_unique<ClearanceField>(*map);
         // 로컬 우회의 곡선화가 쓰는 넓은 팽창 grid 를 미리 만들어 둔다 (캐시됨. 큰 맵에서 첫 우회 tick 이 1 초 넘게 멈추지 않게)
         if (smooth_enabled) static_planning_grid(*map, robot_width + 2 * smooth.extra_clearance);
@@ -927,7 +933,7 @@ std::vector<std::pair<double, double>> OrderExecutor::plan_segment_path(
         auto seg = plan_path(*map, start, target, robot_width, robot_length, dynamic_obstacles, &allowed,
                              clearance_.get(), &centerline);
         // 동적 장애물 회피 경로는 다듬지 않는다 (거리 장이 정적 맵 기준이라 장애물을 모름).
-        if (path_refine.enabled && !dynamic_obstacles && seg.size() >= 2 && map->occupancy_zones.empty()) {
+        if (path_refine.enabled && !dynamic_obstacles && seg.size() >= 2 && map->occupancy_zones.empty() && map->work_zones.empty()) {
             seg = refine_path(*map, *clearance_, start, seg, robot_width, path_refine);
         }
         // 곡선 주행: 중간 코너를 Bézier 로 다듬는다 (PSO 이후). 실패한 코너는 원래대로 둔다.

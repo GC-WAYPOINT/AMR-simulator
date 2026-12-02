@@ -102,6 +102,24 @@ MapModel MapModel::load(const std::string& metadata_path) {
                 if (ok && slow.polygon.size() >= 3) model.slow_zones.push_back(std::move(slow));
                 continue;
             }
+            if (cJSON_IsString(type) && std::string(type->valuestring) == "work") {
+                // 통행 제한이라 값이 잘못되면 조용히 무시하지 않고 맵을 거부한다 (점유 존과 같다)
+                cJSON* wid = cJSON_GetObjectItemCaseSensitive(z, "zone_id");
+                cJSON* wpoly = cJSON_GetObjectItemCaseSensitive(z, "polygon");
+                if (!cJSON_IsString(wid) || !cJSON_IsArray(wpoly) || cJSON_GetArraySize(wpoly) < 3)
+                    throw std::runtime_error("invalid work zone");
+                WorkZone work{wid->valuestring, {}};
+                cJSON* wp;
+                cJSON_ArrayForEach(wp, wpoly) {
+                    cJSON* x = cJSON_GetObjectItemCaseSensitive(wp, "x");
+                    cJSON* y = cJSON_GetObjectItemCaseSensitive(wp, "y");
+                    if (!cJSON_IsNumber(x) || !cJSON_IsNumber(y) || !std::isfinite(x->valuedouble) || !std::isfinite(y->valuedouble))
+                        throw std::runtime_error("invalid work zone polygon");
+                    work.polygon.emplace_back(x->valuedouble, y->valuedouble);
+                }
+                model.work_zones.push_back(std::move(work));
+                continue;
+            }
             if (!cJSON_IsString(type) || std::string(type->valuestring) != "occupancy") continue;
             cJSON* id = cJSON_GetObjectItemCaseSensitive(z, "zone_id");
             cJSON* poly = cJSON_GetObjectItemCaseSensitive(z, "polygon");
@@ -135,18 +153,108 @@ MapModel MapModel::load(const std::string& metadata_path) {
     return model;
 }
 
+namespace {
+
+// ray casting (common/map_annotations.py Zone.contains 와 같은 규칙)
+bool polygon_contains(const std::vector<std::pair<double, double>>& polygon, double x, double y) {
+    bool inside = false;
+    const size_t n = polygon.size();
+    for (size_t i = 0, j = n - 1; i < n; j = i++) {
+        const auto& [xi, yi] = polygon[i];
+        const auto& [xj, yj] = polygon[j];
+        if (((yi > y) != (yj > y)) && (x < (xj - xi) * (y - yi) / (yj - yi) + xi)) inside = !inside;
+    }
+    return inside;
+}
+
+// 점이 다각형 안이거나 변에서 margin 이내인가
+bool polygon_near(const std::vector<std::pair<double, double>>& polygon, double x, double y, double margin) {
+    if (polygon_contains(polygon, x, y)) return true;
+    const size_t n = polygon.size();
+    for (size_t i = 0, j = n - 1; i < n; j = i++) {
+        const auto& [ax, ay] = polygon[j];
+        const auto& [bx, by] = polygon[i];
+        const double vx = bx - ax, vy = by - ay, len2 = vx * vx + vy * vy;
+        const double t = len2 > 0 ? std::clamp(((x - ax) * vx + (y - ay) * vy) / len2, 0.0, 1.0) : 0.0;
+        if (std::hypot(x - ax - t * vx, y - ay - t * vy) <= margin) return true;
+    }
+    return false;
+}
+
+bool listed(const std::vector<std::string>& ids, const std::string& id) {
+    return std::find(ids.begin(), ids.end(), id) != ids.end();
+}
+
+double occupancy_margin(double robot_width, double robot_length) {
+    return std::hypot(robot_width, robot_length) / 2 + 0.1;
+}
+
+}  // namespace
+
+bool MapModel::work_blocked(double x, double y, double margin, const std::vector<std::string>& allowed) const {
+    for (const auto& z : work_zones)
+        if (!listed(allowed, z.id) && polygon_near(z.polygon, x, y, margin)) return true;
+    return false;
+}
+
+std::vector<std::string> MapModel::open_work_zones(std::pair<double, double> start,
+                                                   const std::vector<std::pair<double, double>>& goals,
+                                                   double robot_width) const {
+    const double goal_margin = robot_width / 2;
+    const double start_margin = std::max(0.0, goal_margin - 0.1);
+    std::vector<std::string> open;
+    for (const auto& z : work_zones) {
+        bool inside = polygon_near(z.polygon, start.first, start.second, start_margin);
+        for (const auto& g : goals) inside = inside || polygon_near(z.polygon, g.first, g.second, goal_margin);
+        if (inside) open.push_back(z.id);
+    }
+    return open;
+}
+
+bool MapModel::zone_blocked(double x, double y, double robot_width, double robot_length,
+                            const std::vector<std::string>& allowed) const {
+    return traffic_blocked(x, y, occupancy_margin(robot_width, robot_length), allowed)
+           || work_blocked(x, y, robot_width / 2, allowed);
+}
+
+void MapModel::block_zones(std::vector<uint8_t>& grid, int x0, int y0, int w, int h, double robot_width,
+                           double robot_length, const std::vector<std::string>& allowed) const {
+    // 구역의 경계 상자 안 칸만 본다 (큰 맵에서 전체를 훑지 않게)
+    auto each_cell = [&](double min_x, double min_y, double max_x, double max_y, auto&& blocked) {
+        const auto a = world_to_pixel(min_x, min_y), b = world_to_pixel(max_x, max_y);
+        for (int py = std::max(y0, a.second - 1); py <= std::min(y0 + h - 1, b.second + 1); ++py)
+            for (int px = std::max(x0, a.first - 1); px <= std::min(x0 + w - 1, b.first + 1); ++px) {
+                const auto p = pixel_to_world(px, py);
+                if (blocked(p.first, p.second)) grid[(size_t)(py - y0) * w + (px - x0)] = 0;
+            }
+    };
+    const double om = occupancy_margin(robot_width, robot_length);
+    for (const auto& z : occupancy_zones) {
+        if (listed(allowed, z.id)) continue;
+        const double hw = z.half_width + om, hh = z.half_height + om;
+        const double ex = std::abs(z.ux) * hw + std::abs(z.uy) * hh, ey = std::abs(z.uy) * hw + std::abs(z.ux) * hh;
+        each_cell(z.cx - ex, z.cy - ey, z.cx + ex, z.cy + ey, [&](double x, double y) {
+            const double dx = x - z.cx, dy = y - z.cy;
+            return std::abs(z.ux * dx + z.uy * dy) <= hw && std::abs(-z.uy * dx + z.ux * dy) <= hh;
+        });
+    }
+    const double wm = robot_width / 2;
+    for (const auto& z : work_zones) {
+        if (listed(allowed, z.id)) continue;
+        double min_x = z.polygon[0].first, max_x = min_x, min_y = z.polygon[0].second, max_y = min_y;
+        for (const auto& [px, py] : z.polygon) {
+            min_x = std::min(min_x, px); max_x = std::max(max_x, px);
+            min_y = std::min(min_y, py); max_y = std::max(max_y, py);
+        }
+        each_cell(min_x - wm, min_y - wm, max_x + wm, max_y + wm,
+                  [&](double x, double y) { return polygon_near(z.polygon, x, y, wm); });
+    }
+}
+
 double MapModel::speed_limit_at(double x, double y) const {
     double limit = std::numeric_limits<double>::infinity();
     for (const auto& z : slow_zones) {
-        // ray casting (common/map_annotations.py Zone.contains 와 같은 규칙)
-        bool inside = false;
-        const size_t n = z.polygon.size();
-        for (size_t i = 0, j = n - 1; i < n; j = i++) {
-            const auto& [xi, yi] = z.polygon[i];
-            const auto& [xj, yj] = z.polygon[j];
-            if (((yi > y) != (yj > y)) && (x < (xj - xi) * (y - yi) / (yj - yi) + xi)) inside = !inside;
-        }
-        if (inside) limit = std::min(limit, z.speed_limit);
+        if (polygon_contains(z.polygon, x, y)) limit = std::min(limit, z.speed_limit);
     }
     return limit;
 }

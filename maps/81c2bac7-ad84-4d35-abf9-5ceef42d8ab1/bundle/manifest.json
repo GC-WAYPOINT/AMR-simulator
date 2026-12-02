@@ -1,0 +1,33 @@
+{
+  "map_uid": "81c2bac7-ad84-4d35-abf9-5ceef42d8ab1",
+  "map_id": "81c2bac7-ad84-4d35-abf9-5ceef42d8ab1",
+  "site_id": "learn_vendor",
+  "name": "cleanroom",
+  "version": "92a2a07664a1",
+  "created_at": "2026-11-29T07:27:37.052158+00:00",
+  "source_name": "factory_cleanroom",
+  "despeckle_iterations": 0,
+  "resolution": 0.05,
+  "origin": [
+    -10.0,
+    -10.0
+  ],
+  "size_px": [
+    3919,
+    2484
+  ],
+  "files": {
+    "fms_map.json": "d2145363bcf67d44e797e727e8ca2e1d48c0fdf2ffe5acc38f513ccfa0b4546c",
+    "navi_gridmap.baked.png": "fe987790f7f8d1332003589a1acf45f4be8eb74d054c7b36025ea964e4e797c3",
+    "annotations.json": "3e04428bbb484279aeb8fe4dda1734bd9ebf44d2d7f87fa097852c6c6c8d49e2"
+  },
+  "stats": {
+    "total_px": 9734796,
+    "occupied_before": 222174,
+    "occupied_after": 222174,
+    "despeckled_px": 0,
+    "zone_baked_px": 0,
+    "free_px": 5252240
+  },
+  "warnings": []
+}

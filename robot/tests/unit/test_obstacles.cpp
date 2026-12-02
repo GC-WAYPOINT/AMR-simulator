@@ -161,3 +161,13 @@ TEST(memory_ttl_doubles_when_seen_again_in_place) {
     mem.clear();
     CHECK(mem.known({}).empty());
 }
+
+TEST(obstacle_memory_never_keeps_other_robots) {
+    ObstacleMemory m;
+    const std::vector<DynamicObstacle> seen = {box("robot:R2", 2.0, 0.0, 0.5, 0.5, ObstacleSource::ROBOT)};
+    m.update(0.05, 0.0, 0.0, 3.0, seen);
+    CHECK(has_id(m.known(seen), "robot:R2"));
+    m.update(0.05, -5.0, 0.0, 3.0, {});   // 서 있던 로봇이 범위 밖
+    CHECK(m.known({}).empty());
+    CHECK(m.remembered_count() == 0);
+}

@@ -255,21 +255,34 @@ std::optional<std::vector<Px>> astar(Px start, Px goal, const std::vector<uint8_
     return std::nullopt;
 }
 
-// 정적 팽창 + 동적 장애물 + 허가 없는 교통 구역을 반영한 계획용 grid (2 = 주행 가능)
+// 정적 팽창 + 동적 장애물 + 허가 없는 점유/작업 전용 구역을 반영한 계획용 grid (2 = 주행 가능)
+// escape: 열리지 않은 작업 전용 구역의 여유 띠에 살짝 걸친 출발점. 빠져나올 수 있게 그 주변 0.2 m 를 연다
+// (장애물, 점유 존, 구역 본체는 계속 막는다).
 std::vector<uint8_t> planning_grid(const MapModel& map_model, double robot_width,
                                    const std::vector<std::tuple<double, double, double, double>>* dynamic_obstacles,
-                                   const std::vector<std::string>& allowed, double traffic_margin) {
+                                   const std::vector<std::string>& allowed, double zone_width, double robot_length,
+                                   const std::pair<double, double>* escape = nullptr) {
     int radius_px = (int)std::ceil((robot_width / 2) / map_model.metadata.resolution);
     std::vector<uint8_t> inflated = get_inflated_grid(map_model, radius_px);
     int w = map_model.metadata.width_px, h = map_model.metadata.height_px;
     if (dynamic_obstacles && !dynamic_obstacles->empty())
         inflated = apply_dynamic_obstacles(map_model, inflated, w, h, *dynamic_obstacles, robot_width);
-    if (!map_model.occupancy_zones.empty()) {
-        for (int y = 0; y < h; ++y) for (int x = 0; x < w; ++x) {
-            const auto p = map_model.pixel_to_world(x, y);
-            if (map_model.traffic_blocked(p.first, p.second, traffic_margin, allowed))
-                inflated[(size_t)y*w+x] = 0;
+    std::vector<std::pair<size_t, std::pair<int, int>>> reopen;  // 구역을 막기 전에 비어 있던 출발점 주변 칸
+    if (escape && map_model.work_blocked(escape->first, escape->second, zone_width / 2, allowed)) {
+        const auto s = map_model.world_to_pixel(escape->first, escape->second);
+        const int rr = (int)std::ceil(0.2 / map_model.metadata.resolution);
+        for (int dy = -rr; dy <= rr; ++dy) for (int dx = -rr; dx <= rr; ++dx) {
+            const int x = s.first + dx, y = s.second + dy;
+            if (dx * dx + dy * dy > rr * rr || x < 0 || x >= w || y < 0 || y >= h) continue;
+            if (inflated[(size_t)y * w + x] == 2) reopen.push_back({(size_t)y * w + x, {x, y}});
         }
+    }
+    map_model.block_zones(inflated, 0, 0, w, h, zone_width, robot_length, allowed);
+    const double om = std::hypot(zone_width, robot_length) / 2 + 0.1;
+    for (const auto& [i, px] : reopen) {
+        const auto p = map_model.pixel_to_world(px.first, px.second);
+        if (!map_model.work_blocked(p.first, p.second, 0.0, allowed) && !map_model.traffic_blocked(p.first, p.second, om, allowed))
+            inflated[i] = 2;
     }
     return inflated;
 }
@@ -288,6 +301,8 @@ std::vector<std::pair<double, double>> plan_path(
     if (map_model.traffic_blocked(start.first, start.second, traffic_margin, allowed)
             || map_model.traffic_blocked(goal.first, goal.second, traffic_margin, allowed))
         throw PlanningError("endpoint intersects an unauthorized occupancy zone");
+    if (map_model.work_blocked(goal.first, goal.second, robot_width / 2, allowed))
+        throw PlanningError("goal point is inside a closed work zone");
 
     if (!map_model.is_free(start.first, start.second))
         throw PlanningError("start point is not drivable");
@@ -298,7 +313,7 @@ std::vector<std::pair<double, double>> plan_path(
     auto goal_px = map_model.world_to_pixel(goal.first, goal.second);
     if (start_px == goal_px) return {goal};
 
-    std::vector<uint8_t> inflated = planning_grid(map_model, robot_width, dynamic_obstacles, allowed, traffic_margin);
+    std::vector<uint8_t> inflated = planning_grid(map_model, robot_width, dynamic_obstacles, allowed, robot_width, robot_length, &start);
     const int w = map_model.metadata.width_px, h = map_model.metadata.height_px;
     auto drivable = [&](int px, int py) {
         return px >= 0 && px < w && py >= 0 && py < h && inflated[(size_t)py * w + px] == 2;
@@ -343,7 +358,6 @@ std::vector<std::pair<double, double>> plan_path_window(
     const std::vector<std::string>* allowed_zone_ids, const ClearanceField* clearance, const CenterlineParams* centering) {
     const std::vector<std::string> empty;
     const auto& allowed = allowed_zone_ids ? *allowed_zone_ids : empty;
-    const double traffic_margin = std::hypot(robot_width, robot_length) / 2 + 0.1;
     const double res = map_model.metadata.resolution;
     const int W = map_model.metadata.width_px, H = map_model.metadata.height_px;
     const auto& full = static_planning_grid(map_model, robot_width);
@@ -366,12 +380,7 @@ std::vector<std::pair<double, double>> plan_path_window(
         int ay = std::max(y0, std::min(a.second, b.second)), by = std::min(y1, std::max(a.second, b.second));
         for (int y = ay; y <= by; ++y) for (int x = ax; x <= bx; ++x) grid[(size_t)(y - y0) * ww + (x - x0)] = 0;
     }
-    if (!map_model.occupancy_zones.empty()) {
-        for (int y = 0; y < hh; ++y) for (int x = 0; x < ww; ++x) {
-            const auto p = map_model.pixel_to_world(x + x0, y + y0);
-            if (map_model.traffic_blocked(p.first, p.second, traffic_margin, allowed)) grid[(size_t)y * ww + x] = 0;
-        }
-    }
+    map_model.block_zones(grid, x0, y0, ww, hh, robot_width, robot_length, allowed);
     auto s_px = map_model.world_to_pixel(start.first, start.second);
     auto g_px = map_model.world_to_pixel(goal.first, goal.second);
     Px s{s_px.first - x0, s_px.second - y0}, g{g_px.first - x0, g_px.second - y0};
@@ -383,7 +392,9 @@ std::vector<std::pair<double, double>> plan_path_window(
         for (int dy = -rr; dy <= rr; ++dy) for (int dx = -rr; dx <= rr; ++dx) {
             int x = s.first + dx, y = s.second + dy;
             if (dx * dx + dy * dy > rr * rr || x < 0 || x >= ww || y < 0 || y >= hh) continue;
-            if (full[(size_t)(y + y0) * W + (x + x0)] == 2) grid[(size_t)y * ww + x] = 2;
+            const auto p = map_model.pixel_to_world(x + x0, y + y0);
+            if (full[(size_t)(y + y0) * W + (x + x0)] == 2 && !map_model.zone_blocked(p.first, p.second, 0.0, 0.0, allowed))
+                grid[(size_t)y * ww + x] = 2;
         }
     }
     grid[(size_t)s.second * ww + s.first] = 2;  // 시작/끝 칸은 항상 통과 가능 (plan_path 와 같은 규칙)
@@ -413,9 +424,8 @@ std::vector<std::pair<double, double>> smooth_path(
     if (path.size() < 3) return path;
     const std::vector<std::string> empty;
     const auto& allowed = allowed_zone_ids ? *allowed_zone_ids : empty;
-    const double traffic_margin = std::hypot(robot_width, robot_length) / 2 + 0.1;
     // 곡선은 A* 팽창(반폭)보다 5 cm 더 넉넉한 여유를 요구한다 (추종 오차와 몸체 반지름 차이를 흡수)
-    const std::vector<uint8_t> grid = planning_grid(map_model, robot_width + 2 * prm.extra_clearance, dynamic_obstacles, allowed, traffic_margin);
+    const std::vector<uint8_t> grid = planning_grid(map_model, robot_width + 2 * prm.extra_clearance, dynamic_obstacles, allowed, robot_width, robot_length);
     const int w = map_model.metadata.width_px, h = map_model.metadata.height_px;
     auto free_at = [&](double x, double y) {
         auto [px, py] = map_model.world_to_pixel(x, y);

@@ -112,6 +112,7 @@ std::optional<std::vector<LpPoint>> LocalPlanner::detour(
     std::vector<LpRect> inflated_obs;
     for (auto& [ox, oy, ow, oh] : obstacles) inflated_obs.emplace_back(ox, oy, ow + 2 * config.plan_margin, oh + 2 * config.plan_margin);
     const double margin = robot_width / 2;
+    const std::vector<std::string> allowed_ids = allowed ? *allowed : std::vector<std::string>{};
     size_t seg = lp_advance_progress(nominal, progress, pos);
     Sampled s = resample_from(nominal, seg, pos, config.sample_step);
     const size_t N = s.pts.size();
@@ -176,7 +177,8 @@ std::optional<std::vector<LpPoint>> LocalPlanner::detour(
                 for (int k = 0; k <= n; ++k) {
                     double t = (double)k / n, x = a.first + t * (b.first - a.first), y = a.second + t * (b.second - a.second);
                     auto [px, py] = map.world_to_pixel(x, y);
-                    if (px < 0 || px >= w || py < 0 || py >= h || grid[(size_t)py * w + px] != 2 || inside_any({x, y}, inflated_obs, margin)) return false;
+                    if (px < 0 || px >= w || py < 0 || py >= h || grid[(size_t)py * w + px] != 2 || inside_any({x, y}, inflated_obs, margin)
+                        || map.zone_blocked(x, y, robot_width, robot_length, allowed_ids)) return false;
                 }
                 return true;
             };
@@ -191,7 +193,8 @@ std::optional<std::vector<LpPoint>> LocalPlanner::detour(
         const int w = map.metadata.width_px, h = map.metadata.height_px;
         auto free_at = [&](double x, double y) {
             auto [px, py] = map.world_to_pixel(x, y);
-            return px >= 0 && px < w && py >= 0 && py < h && grid[(size_t)py * w + px] == 2 && !inside_any({x, y}, obstacles, margin + 0.5 * config.plan_margin);  // 곡선은 plan_margin 의 절반까지만 코너를 자를 수 있다
+            return px >= 0 && px < w && py >= 0 && py < h && grid[(size_t)py * w + px] == 2 && !inside_any({x, y}, obstacles, margin + 0.5 * config.plan_margin)
+                   && !map.zone_blocked(x, y, robot_width, robot_length, allowed_ids);  // 곡선은 plan_margin 의 절반까지만 코너를 자를 수 있다
         };
         path = smooth_polyline(path, free_at, map.metadata.resolution, *smooth);
     }
@@ -200,7 +203,7 @@ std::optional<std::vector<LpPoint>> LocalPlanner::detour(
 
 std::optional<std::vector<LpPoint>> LocalPlanner::rejoin(
     const MapModel& map, LpPoint pos, const std::vector<LpPoint>& nominal, size_t progress,
-    double robot_width, const SmoothParams* smooth) {
+    double robot_width, double robot_length, const std::vector<std::string>& allowed, const SmoothParams* smooth) {
     if (nominal.size() < 2) return std::nullopt;
     size_t seg = lp_advance_progress(nominal, progress, pos);
     Sampled s = resample_from(nominal, seg, pos, config.sample_step);
@@ -211,7 +214,8 @@ std::optional<std::vector<LpPoint>> LocalPlanner::rejoin(
     const int w = map.metadata.width_px, h = map.metadata.height_px;
     auto free_at = [&](double x, double y) {
         auto [px, py] = map.world_to_pixel(x, y);
-        return px >= 0 && px < w && py >= 0 && py < h && grid[(size_t)py * w + px] == 2;
+        return px >= 0 && px < w && py >= 0 && py < h && grid[(size_t)py * w + px] == 2
+               && !map.zone_blocked(x, y, robot_width, robot_length, allowed);
     };
     // 지금 위치에서 합류점까지 직선 시야 확인
     double len = std::hypot(target.first - pos.first, target.second - pos.second);
@@ -226,7 +230,8 @@ std::optional<std::vector<LpPoint>> LocalPlanner::rejoin(
         const auto& wide = static_planning_grid(map, robot_width + 2 * smooth->extra_clearance);  // 곡선은 벽 여유를 더 둔다 (detour 와 같다)
         auto free_wide = [&](double x, double y) {
             auto [px, py] = map.world_to_pixel(x, y);
-            return px >= 0 && px < w && py >= 0 && py < h && wide[(size_t)py * w + px] == 2;
+            return px >= 0 && px < w && py >= 0 && py < h && wide[(size_t)py * w + px] == 2
+                   && !map.zone_blocked(x, y, robot_width, robot_length, allowed);
         };
         path = smooth_polyline(path, free_wide, map.metadata.resolution, *smooth);
     }

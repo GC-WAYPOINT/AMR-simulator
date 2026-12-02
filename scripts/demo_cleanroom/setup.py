@@ -8,7 +8,7 @@ import json
 import urllib.error
 import urllib.request
 
-SITE, MAP = 'cleanroom', 'floor-1'
+SITE, MAP_NAME = 'cleanroom', 'floor-1'   # 맵 id(UUID)는 이름으로 찾는다
 ROBOTS = [f'AMR-10{i}' for i in range(1, 6)]
 PICK_S, DROP_S = 5, 5   # 상차·하차 작업 시간 (초)
 CHARGING = {'enabled': True, 'opportunity': True, 'idle_after': 3, 'low': 25, 'critical': 10,
@@ -49,9 +49,12 @@ def main():
     ap.add_argument('--fms', default='http://127.0.0.1:8000')
     base = ap.parse_args().fms + f'/api/v1/sites/{SITE}'
 
+    map_id = next((m['map_id'] for m in call(base, 'GET', '/maps') if m['name'] == MAP_NAME), None)
+    if map_id is None:
+        raise SystemExit(f'현장 {SITE} 에 맵 {MAP_NAME} 이 없다')
     for rid in ROBOTS:
-        r = call(base, 'POST', '/robots', {'robot_id': rid, 'map_id': MAP})
-        print(f'로봇 등록 {rid} -> {MAP} (SET_MAP 전송: {r["set_map_sent"]})')
+        r = call(base, 'POST', '/robots', {'robot_id': rid, 'map_id': map_id})
+        print(f'로봇 등록 {rid} -> {MAP_NAME} (SET_MAP 전송: {r["set_map_sent"]})')
 
     # 작업을 마친 로봇은 유휴 3초 뒤 가장 가까운 빈 충전소로 간다 (기회 충전).
     # release 99: 작업 한 번이면 거의 항상 99% 아래로 내려가서 매번 충전하러 간다. 충전 속도 1%/s.

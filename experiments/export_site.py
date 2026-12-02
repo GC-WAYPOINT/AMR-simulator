@@ -24,7 +24,7 @@ import numpy as np
 from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from provision import Fms, ProvisionError  # noqa: E402
+from provision import Fms, ProvisionError, map_id_by_name  # noqa: E402
 
 REPO = Path(__file__).resolve().parent.parent
 ROBOT_WIDTH, ROBOT_LENGTH = 0.5, 0.7
@@ -86,7 +86,7 @@ def export(fms_url: str, site: str) -> tuple[dict, list[str], list[str]]:
     fms = Fms(fms_url)
     spec_path = REPO / "experiments" / "sites" / f"factory_{site}.json"
     spec = json.loads(spec_path.read_text(encoding="utf-8"))
-    map_id = spec["map"]["map_id"]
+    map_id = map_id_by_name(fms, site, spec["map"]["name"])
     files = f"/sites/{site}/maps/{map_id}/files"
     ann = fms.get(files + "/annotations.json")
     try:
@@ -102,7 +102,7 @@ def export(fms_url: str, site: str) -> tuple[dict, list[str], list[str]]:
         if z.get("door"):
             warnings.append(f"자동문 구역 {z.get('name') or z['zone_id']} 는 내보내지 않는다 (실험 범위 밖)")
             continue
-        if z["type"] not in ("occupancy", "slow", "prohibit"):
+        if z["type"] not in ("occupancy", "slow", "prohibit", "work"):
             continue
         try:
             x, y, w, h, rot = rect_of(z["polygon"])

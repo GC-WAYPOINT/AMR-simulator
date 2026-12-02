@@ -59,17 +59,24 @@ class Fms:
         return self._send("POST", path, b"".join(parts), f"multipart/form-data; boundary={boundary}")
 
 
+def map_id_by_name(fms: Fms, site: str, name: str) -> str:
+    """맵 id 는 FMS 가 발급한 UUID 라 이름으로 찾는다."""
+    for m in fms.get(f"/sites/{site}/maps"):
+        if m["name"] == name:
+            return m["map_id"]
+    raise ProvisionError(f"현장 {site} 에 이름이 {name!r} 인 맵이 없다")
+
+
 def provision(fms_url: str, spec_path: Path, site: str, robots: list[str], *, zones: bool = True) -> dict:
     """등록하고 {site, map_id, version, zones, locations, chargers, robots} 를 돌려준다."""
     spec = json.loads(Path(spec_path).read_text(encoding="utf-8"))
     fms = Fms(fms_url)
     m = spec["map"]
-    map_id = m["map_id"]
     fms.post("/sites", {"site_id": site, "name": f"실험 {site}"})
     folder = REPO / m["dir"]
-    up = fms.post_files(f"/sites/{site}/maps", {"map_id": map_id, "activate": "true"},
+    up = fms.post_files(f"/sites/{site}/maps", {"name": m["name"], "activate": "true"},
                         [folder / name for name in m["files"]])
-    version = up["version"]
+    version, map_id = up["version"], up["map_id"]   # map_id 는 FMS 가 발급한 UUID
     base = f"/sites/{site}/maps/{map_id}"
     zone_ids, zone_names = [], {}   # FMS 가 zone_id 를 새로 만든다 (운행마다 다름) — 데이터셋은 이름으로 묶는다
     if zones:

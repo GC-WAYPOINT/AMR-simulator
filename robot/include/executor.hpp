@@ -159,6 +159,9 @@ private:
     // 구간의 정상 경로(장애물 없이 계획한 최종 경로). 장애물 우회/복귀의 기준이 된다.
     std::vector<std::pair<double, double>> leg_nominal_;
     size_t leg_progress_ = 0;      // leg_nominal_ 에서 로봇이 지나는 구간 번호 (단조 증가)
+    // 이 구간에서 들어갈 수 있는 구역 ID = 노드의 allowed_zone_ids + 출발점/목적지가 걸친 작업 전용 구역.
+    // 구간을 새로 계획할 때 정하고, 우회/재경로/복귀는 같은 목록을 쓴다.
+    std::vector<std::string> leg_allowed_;
     bool detour_active_ = false;   // 우회 경로를 따라가는 중
     double since_local_plan_ = 1.0;
     double since_global_replan_ = 1.0;  // 로컬 우회가 안 될 때 구간 전체 재계획(장애물 반영)을 시도하는 간격

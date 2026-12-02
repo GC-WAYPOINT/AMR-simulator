@@ -1,6 +1,8 @@
 // 맵 모델, 팽창, A*, 곡선화, 로컬 창 계획, 장애물 우회 (map_model / planner / local_planner).
 // 맵: maps/gen_loop (레이아웃 칸 (r,c) 중심 = world (c+1, r+1)), maps/empty_hall1 (회귀 테스트 맵).
 #include <cmath>
+#include <filesystem>
+#include <fstream>
 #include <random>
 #include <vector>
 
@@ -219,10 +221,93 @@ TEST(local_planner_detours_and_rejoins) {
     CHECK(lp_advance_progress(bent, prog, {4.0, 3.0}) >= 1);
 
     // 정상 경로에서 벗어난 자리에서 복귀 경로: 정상 경로 끝으로 이어진다
-    auto back = lp.rejoin(m, {4.0, 3.8}, nominal, 0, 0.5, nullptr);
+    auto back = lp.rejoin(m, {4.0, 3.8}, nominal, 0, 0.5, 0.7, {}, nullptr);
     CHECK(back.has_value());
     if (back) {
         CHECK_NEAR(back->back().first, 9.0, 1e-6);
         CHECK_NEAR(back->back().second, 3.0, 1e-6);
     }
+}
+
+// ---- 작업 전용 구역 (type=work): empty_hall1 의 y=6 직선 위 x 18~22, y 4~8 ----
+namespace {
+
+MapModel hall_with_work_zone() {
+    MapModel m = hall_map();
+    m.work_zones.push_back({"w1", {{18, 4}, {22, 4}, {22, 8}, {18, 8}}});
+    return m;
+}
+
+// 구역 + 로봇 반폭에 들어가지 않는가 (격자 오차 한 칸 허용)
+bool keeps_out(const MapModel& m, const std::vector<Pt>& pts) {
+    const double margin = 0.25 - 1.5 * m.metadata.resolution;
+    return all_along(pts, 0.02, [&](double x, double y) { return !m.work_blocked(x, y, margin); });
+}
+
+std::vector<Pt> plan_leg(const MapModel& m, Pt start, Pt goal) {
+    const auto open = m.open_work_zones(start, {goal}, 0.5);
+    auto path = plan_path(m, start, goal, 0.5, 0.7, nullptr, &open);
+    return with_start(start, smooth_path(m, path, 0.5, 0.7, nullptr, &open));
+}
+
+}  // namespace
+
+TEST(work_zone_is_detoured_when_passing_through) {
+    const MapModel m = hall_with_work_zone();
+    CHECK(m.open_work_zones({3, 6}, {{30, 6}}, 0.5).empty());
+    const auto path = plan_leg(m, {3, 6}, {30, 6});
+    CHECK(keeps_out(m, path));
+    CHECK_NEAR(path.back().first, 30.0, 1e-9);
+}
+
+TEST(work_zone_opens_for_goal_inside_and_start_inside) {
+    const MapModel m = hall_with_work_zone();
+    CHECK(m.open_work_zones({3, 6}, {{20, 6}}, 0.5).size() == 1);   // 목적지가 안
+    CHECK(m.open_work_zones({20, 6}, {{30, 6}}, 0.5).size() == 1);  // 출발이 안 (탈출)
+    CHECK(m.open_work_zones({3, 6}, {{17.8, 6}}, 0.5).size() == 1); // 목적지가 반폭 띠 안
+    CHECK(m.open_work_zones({17.8, 6}, {{3, 6}}, 0.5).empty());     // 출발이 띠 바깥쪽 가장자리
+    CHECK_NEAR(plan_leg(m, {3, 6}, {20, 6}).back().first, 20.0, 1e-9);
+    CHECK_NEAR(plan_leg(m, {20, 6}, {30, 6}).back().first, 30.0, 1e-9);
+}
+
+TEST(work_zone_blocks_closed_goal_and_lets_band_start_leave) {
+    const MapModel m = hall_with_work_zone();
+    CHECK_THROWS(plan_path(m, {3, 6}, {20, 6}, 0.5, 0.7), PlanningError);
+    const auto path = plan_path(m, {17.8, 6}, {3, 6}, 0.5, 0.7);  // 여유 띠에 걸친 출발
+    CHECK_NEAR(path.back().first, 3.0, 1e-9);
+}
+
+TEST(work_zone_without_other_way_is_no_path) {
+    MapModel m = hall_map();
+    m.work_zones.push_back({"wall", {{18, -100}, {22, -100}, {22, 100}, {18, 100}}});  // 홀을 가로지른다
+    CHECK_THROWS(plan_path(m, {3, 6}, {30, 6}, 0.5, 0.7), PlanningError);
+}
+
+TEST(work_zone_is_respected_by_detour_and_rejoin) {
+    const MapModel m = hall_with_work_zone();
+    // 정상 경로는 구역 아래를 지난다 (y=3.4). 그 위 장애물을 돌 때 구역 쪽(위)으로 파고들면 안 된다.
+    const std::vector<Pt> nominal = {{14, 3.4}, {28, 3.4}};
+    const std::vector<LpRect> rects = {{20, 3.2, 0.6, 0.6}};
+    LocalPlanner lp;
+    SmoothParams sp;
+    auto path = lp.detour(m, {17, 3.4}, nominal, 0, rects, 0.5, 0.7, nullptr, nullptr, nullptr, &sp);
+    CHECK(path.has_value());
+    if (path) CHECK(keeps_out(m, *path));
+    // 구역을 가로지르는 직선 복귀는 거절하고, 구역이 열려 있으면 허용한다
+    CHECK(!lp.rejoin(m, {17.6, 6}, {{17.6, 6}, {30, 6}}, 0, 0.5, 0.7, {}, nullptr).has_value());
+    CHECK(lp.rejoin(m, {17.6, 6}, {{17.6, 6}, {30, 6}}, 0, 0.5, 0.7, {"w1"}, nullptr).has_value());
+}
+
+TEST(map_load_reads_work_zone) {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "amr_work_zone_test";
+    fs::create_directories(dir);
+    for (const char* f : {"fms_map.json", "edited_navi_gridmap.png"})
+        fs::copy_file(fs::path("maps/empty_hall1") / f, dir / f, fs::copy_options::overwrite_existing);
+    std::ofstream(dir / "annotations.json")
+        << R"({"zones":[{"zone_id":"w1","type":"work","polygon":[{"x":1,"y":1},{"x":3,"y":1},{"x":2,"y":3}]}]})";
+    const MapModel m = MapModel::load((dir / "fms_map.json").string());
+    CHECK(m.work_zones.size() == 1 && m.work_zones[0].id == "w1");
+    CHECK(m.work_blocked(2, 1.5, 0.0) && !m.work_blocked(1, 3, 0.0));
+    fs::remove_all(dir);
 }

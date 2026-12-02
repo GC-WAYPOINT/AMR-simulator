@@ -14,7 +14,7 @@ AMR(자율주행 로봇) 시뮬레이터 모노레포. 세 부분이 MQTT+JSON �
 | `build/` | 빌드 산출물 (gitignore): `bin/` 실행파일, `obj/` 오브젝트 |
 | `viewer/` | 라이브 플릿 뷰어 (Python/PySide6). 관측자. 유일한 발행은 `b` 모드 월드 장애물 배치/삭제 (`sim/v1/world/obstacles/{id}`, retained) |
 | `broker/` | 개발용 mosquitto 설정 (`mosquitto.conf`: `127.0.0.1:1883`, 익명 허용, persistence 끔) |
-| `experiments/` | FMS 연동 실험(AI 학습 데이터 수집). `sites/*.json` 현장 스펙, `provision.py` FMS 등록, `smoke_synth3.py` 확인 실행. `experiments/README.md` |
+| `experiments/` | FMS 연동 실험(AI 학습 데이터 수집). `sites/*.json` 현장 스펙, `provision.py` FMS 등록, `smoke_synth3.py` 확인 실행, `stress_learn_vendor.py` learn_vendor 연속 운전, `analyze_congestion.py`/`door_policy.py`/`route_counterfactual.py` AI 검증 (결과 `learn_vendor_ai_feasibility.md`, `--map cleanroom2` 20 대 실험 포함). `experiments/README.md` |
 
 FMS(`fms_server`)는 형제 폴더 `../AMR-fms` 별도 리포(private)에 있고 같은 프로토콜로 붙는다. FMS 가 없으면 `build/bin/send_order` 가 그 역할을 대신한다. `maps/` 는 클라이언트와 뷰어가 같이 쓰며, `viewer/maps` 사본은 없다.
 
@@ -29,13 +29,9 @@ FMS(`fms_server`)는 형제 폴더 `../AMR-fms` 별도 리포(private)에 있고
 
 ## Git 운영
 
-- `origin` = `DaeHwanZZang/AMR-simulator` (public, 메인).
-- 기존 org 리포 `GC-WAYPOINT/AMR_client` 는 원래 `upstream`(fetch 전용, push URL `DISABLED`)으로 썼다. 현재 로컬 클론에는 이 remote 가 없다. 필요하면 다시 추가한다:
-  `git remote add upstream <URL> && git remote set-url --push upstream DISABLED`
-- org 에 반영할 버전은 수동으로 가져간다 (cherry-pick/patch). C++ 클라이언트는 `robot/` 아래에 있어 org 루트 레이아웃과 경로가 다르다. 뽑을 때 `git format-patch --relative=robot <범위>` 로 접두를 떼고 org 에서 `git am` 한다.
-- **브랜치 운영 (2026-11-21~)**: `main` = 개인 개발. `collab` = 팀 협업용 안정판. `collab` 은 안정 태그(`v1.x`) 시점만 `--ff-only` 로 올리고 개발 커밋을 직접 얹지 않는다. 시뮬레이터는 사용자 혼자 개발하고 팀은 받아 쓰기만 하므로 팀 PR 은 받지 않는다 (요청은 org Issue).
-- `org` remote = `GC-WAYPOINT/AMR-simulator` (팀이 보는 곳). `collab` 만 내보낸다.
-  릴리스: `git tag -a v1.x` (main) → `git switch collab && git merge --ff-only v1.x` → `git push origin collab` → `git push org collab:main` (+ `git push org v1.x`). org 로 push 하기 전에는 사용자 확인을 받는다.
+- `origin` = `GC-WAYPOINT/AMR-simulator` (public, 팀 메인). 개인 리포 `DaeHwanZZang/AMR-simulator` 와 `collab` 브랜치 운영은 2026-12-02 에 끝냈다.
+- **팀 개발 (2026-12-02~)**: 작업 단위는 GitHub 프로젝트 `GC-WAYPOINT/projects/3` 의 Task 이슈(`[요구ID] 기능`)다. 구성원별 브랜치 `dev/<이름>` 에서 구현하고 `main` 으로 PR 을 올린다. `main` 직접 push·병합은 팀장(DaeHwanZZang)만 한다 (리뷰 후 병합).
+- 버전 태그는 팀장이 `main` 에서 매긴다. 다른 구성원의 에이전트는 태그·force push 를 하지 않는다.
 - `viewer/`, `broker/` 는 `git subtree` 로 원본 이력을 보존해 합쳤다. 기준 태그 `v1.1` = PSO 작업 직전.
 
 ## 명령 (리포 루트에서 실행)
@@ -117,7 +113,7 @@ DOCK/PARK, 충전기·배터리, 충돌, 일시정지/취소, 벽 안 시작, �
 .venv/bin/python robot/tests/physics_test.py detour memory
 ```
 
-이름(`physics_test.py` 맨 아래 `ALL`): `move straight dock collision default script curve lazy pause ghost lowfric slip loop longrun obstacle collide_obstacle robots world reroute memory shortcut navigation detour detour_clear zone dockint gui topic estimate localization unlocalized charger battery battery_model`. 새 시나리오는 `test_*` 함수를 만들고 `ALL` 에 등록한다.
+이름(`physics_test.py` 맨 아래 `ALL`): `move straight dock collision default script curve lazy pause ghost lowfric slip loop longrun obstacle collide_obstacle robots world reroute memory shortcut navigation detour detour_clear zone dockint gui topic estimate localization unlocalized charger battery battery_model workzone`. 새 시나리오는 `test_*` 함수를 만들고 `ALL` 에 등록한다.
 
 다중 로봇은 시나리오 러너로 본다: `.venv/bin/python tools/run_scenario.py scripts/scenarios/<이름>.json [--viewer] [--time-scale N] [--keep]`. 시나리오 JSON 은 `map`, `robots[{id,x,y,theta,at,args}]`, `obstacles[{id,x,y,width,height,at,clear_at}]`(월드 장애물), `orders[{robot,at,path|script,action,params}]`, `expect[{robot,pose,tol} | {no_fatal} | {min_separation} | {robot,error}]`, `timeout` 이고 시각은 시뮬 초다. `min_separation` 은 `physics` 토픽 참 자세로 잰 로봇 쌍의 최소 중심 거리다. 예시: `head_on`(정면 교차), `parked`(서 있는 로봇 우회), `late_join`(장애물을 먼저 놓고 로봇을 나중에 띄움), `crossing_staggered`(시차 직각 교차)는 통과하고, `crossing`(동시 직각 교차)은 **알려진 한계라 실패한다** (아래 "공유 세계").
 
@@ -188,6 +184,7 @@ CI(`.github/workflows/ci.yml`): macOS 는 빌드 + 단위 테스트 + 통합 일
   - 배터리 소모 모델 (`battery.hpp`): 소모율(%/s) = `efficiency × (idle + (1 + load_factor × 적재물 수) × (move × |v|/vmax + accel × |a|/amax))`. 옵션 `--battery-idle-drain`(0.01) `--battery-move-drain`(0.05) `--battery-accel-drain`(0) `--battery-load-factor`(0) `--battery-variation`(0, 개체 편차 표준편차 → `efficiency`, `--seed`+ID 로 고정, 0.7~1.3). 기본값이면 예전 공식과 같다. 적재물 수는 `payload_id` 가 있는 PICK/DROP 완료 때 `update_loads` 가 맞춘다 (payload_id 없는 PICK 은 적재로 안 센다). 가감속은 연속 step 의 속도 차이라 정지 분기로 바뀌는 첫 tick 이 제동 소모 한 번으로 잡힌다. 시험 `make -C robot test battery`, `physics_test.py battery_model`(적재 시 소모 2배 확인).
   - 교통 구역: 맵 폴더 `annotations.json` 의 `occupancy` 구역과 노드 `allowed_zone_ids`, `Order.traffic_control`. 허가 없는 구역은 재계획에서 막고 직선 이동은 `TRAFFIC_BLOCKED`(FATAL). 구역 정의는 FMS 가 만든 번들에서 온다 (이 리포에는 편집기가 없다).
   - 감속 구역: `annotations.json` 의 `type=slow` 구역(다각형 + `speed_limit` m/s). `map_model.cpp` 가 `slow_zones` 로 읽고, `tick_logic` 이 매 tick `MapModel::speed_limit_at(추정 x, y)` 를 `kinematics.speed_cap` 에 건다 (겹치면 가장 낮은 값). 주행을 막지 않고 경로계획에도 안 쓴다. 값이 잘못된 구역은 그 구역만 건너뛰고 맵은 거부하지 않는다. 다각형 판정은 `common/map_annotations.py` `Zone.contains` 와 같은 ray casting 이다.
+  - 작업 전용 구역: `annotations.json` 의 `type=work` 다각형(`MapModel::work_zones`). 구간의 출발점/목적지가 안일 때만 열고 아니면 계획 grid 에서 구역 + 반폭을 막는다 (굽지 않는다). 여는 판정은 `MapModel::open_work_zones` (목적지는 반폭 띠까지, 출발점은 그보다 10 cm 안쪽부터). executor 가 새 구간을 계획할 때 `leg_allowed_` = 노드 `allowed_zone_ids` + 연 구역을 만들고 우회/재경로/복귀가 같은 목록을 쓴다. 점유 존과 함께 `MapModel::block_zones`/`zone_blocked` 로 막는다 (`planner.cpp`, `local_planner.cpp`; 우회 직선 시야·곡선화·복귀도 검사). 여유 띠에 살짝 걸친 출발점은 주변 0.2 m 를 연다. 직선 액션은 검사하지 않는다. FMS `traffic.py` `ZonePlanner` 가 같은 규칙을 쓰므로 한쪽을 고치면 같이 고친다. 시험 `make -C robot test work_zone`, `physics_test.py workzone`.
   - 복도 중앙 주행: planner A* 에 벽 근접 비용을 더한다. `--no-center-path`, `--center-weight`(6), `--center-reach`(1.5 m).
   - 오더를 받으면 경로계획 전에 State 를 바로 한 번 발행한다 (`on_order_received`).
 - **공유 세계: 장애물 충돌 / 월드 장애물 / 로봇 간 인식** (`executor.cpp` `check_obstacle_contact`/`sync_world`, `comm.cpp`):
@@ -195,7 +192,7 @@ CI(`.github/workflows/ci.yml`): macOS 는 빌드 + 단위 테스트 + 통합 일
   - **장애물 충돌**: 매 tick `obstacle_field.obstacles` 전체(감지 여부 무관)와 참 자세 몸체 원판(`body_disc_radius(width)` = `width/2 - kBodySkin`, `physics_world.hpp`, 벽 충돌 원판과 같은 값)의 겹침을 본다 (`DynamicObstacle::overlaps_disc`). **달리는 중(|v| > 0.05 m/s)에 새로 겹치면** FATAL `COLLISION` ("hit obstacle <id>" / "hit robot <id>"). 서 있는 로봇에 장애물이 와서 닿은 것, 이미 겹쳐 있던 것(`colliding_ids_`)은 넘어간다 — `RESET_ERROR` 뒤 같은 접촉으로 오류가 반복되지 않는다. tick 시작(장애물이 움직인 직후)과 `check_collision`(로봇이 움직인 직후) 두 곳에서 부른다.
   - **월드 장애물**: 장애물 하나 = retained 토픽 하나 `sim/v1/world/obstacles/{id}` (JSON `x y width height`, 선택 `map_id`, 빈 페이로드 = 삭제). 전체 목록을 한 토픽에 두지 않은 이유는 뷰어·CLI 가 동시에 쓸 때 덮어쓰기 경합이 생겨서다. `comm.cpp` 가 수신 스레드에서 표(`world_`)만 갱신하고 `snapshot_world()` 로 꺼낸다. 재접속 때 표를 비운다 (끊긴 동안의 삭제를 retained 재전송으로 맞춘다). 놓는 쪽: 뷰어 `b`, `place_obstacle --world`, 시험의 `world_place`. 로봇별 `INJECT_OBSTACLE`/`CLEAR_OBSTACLE`(프로토콜)은 그대로 있다.
   - **로봇 간 인식**: 각 로봇이 `fms/v1/+/physics` 를 구독해 다른 로봇의 **참 자세**와 `width`/`length`/`map_id`(PhysicsDebug 에 추가한 필드)를 표(`peers_`)에 둔다. 메시지마다 큐에 쌓지 않는다 (로봇마다 20 Hz). 2 초 동안 소식이 없으면 지우고, 정상 종료하는 로봇은 빈 physics 를 한 번 내서 바로 지워지게 한다. 참 자세를 쓰는 이유: 이건 "센서가 본 것" 의 대역이고 다른 장애물도 참 좌표다 (`State.pose` 를 쓰면 추정 오차만큼 헛것을 피한다).
-  - `OrderExecutor::sync_world(world, peers)` 가 tick 직전에 `obstacle_field` 를 맞춘다 (`DynamicObstacleField::sync_external`: 접두 `world:` = MANUAL, `robot:` = `ObstacleSource::ROBOT`, 없어진 것은 삭제). 다른 맵(`map_id` 가 둘 다 있고 다름)은 무시한다. 다른 로봇의 감지/계획용 사각형은 회전한 `length×width` 의 축 정렬 경계 상자(보수적)이고, 충돌 판정은 `body_radius` 원판이다. 이후는 다른 장애물과 같은 경로다: 감지 → `ObstacleMemory`(5 cm 넘게 움직이면 기억 안 함, 서 있는 로봇은 정지 장애물처럼 기억) → `handle_obstacles` 우회/재경로/대기 → 충돌 판정. `State.detected_obstacles` 에도 실린다 (AMR-fms 는 이 필드를 스키마에만 두고 로직에 쓰지 않는다, 2026-11-12 확인).
+  - `OrderExecutor::sync_world(world, peers)` 가 tick 직전에 `obstacle_field` 를 맞춘다 (`DynamicObstacleField::sync_external`: 접두 `world:` = MANUAL, `robot:` = `ObstacleSource::ROBOT`, 없어진 것은 삭제). 다른 맵(`map_id` 가 둘 다 있고 다름)은 무시한다. 다른 로봇의 감지/계획용 사각형은 회전한 `length×width` 의 축 정렬 경계 상자(보수적)이고, 충돌 판정은 `body_radius` 원판이다. 이후는 다른 장애물과 같은 경로다: 감지 → `ObstacleMemory`(다른 로봇은 서 있어도 기억하지 않아 센서 반경 안에서만 계획에 들어간다) → `handle_obstacles` 우회/재경로/대기 → 충돌 판정. `State.detected_obstacles` 에도 실린다 (AMR-fms 는 이 필드를 스키마에만 두고 로직에 쓰지 않는다, 2026-11-12 확인).
   - 끄기: `--no-robot-detect`, `--no-world-obstacles` (`comm.enable_world`).
   - **한계 (이동 예측 없음)**: 경로 막힘 판정이 상대의 지금 위치만 본다. 서 있는 로봇 우회, 정면 교차, 시차 교차는 된다. 두 로봇이 같은 시각에 직각으로 교차하면 충돌 1 초쯤 전에야 우회를 시작해 둘 다 `COLLISION` 이 나거나 맞닿은 채 교착한다 (`scripts/scenarios/crossing.json` 이 재현한다). 통과 폭이 없는 복도에서 마주치면 둘 다 WAITING 으로 교착한다. 둘 다 FMS 교통 관제가 막아야 하는 상황이고, 고치려면 상대 진행 방향으로 사각형을 `v × 예측 시간` 만큼 늘리는 예측이 필요하다 (미구현).
 - **곡선 주행 (기본 켜짐, `--no-smooth-path` 로 끔)**:
@@ -204,7 +201,7 @@ CI(`.github/workflows/ci.yml`): macOS 는 빌드 + 단위 테스트 + 통합 일
   - FMS 노드는 곡선으로 통과하지 않는다: 노드마다 정지·정렬한다(위 "경로계획"). 곡선은 한 노드 구간 안의 A* 코너에만 적용된다. STRAIGHT/DOCK 진입·탈출은 별도 직선 제어라 해당 없다.
   - `State.local_path` 는 이제 곡선 샘플이 포함된 추종 경로다(직선 구간은 끝점만). 장애물 우회(M2)는 아래 절. Global 경로/`navigation` 토픽/뷰어 표시(M3)는 아래 "Global 경로" 항. 아직 없는 것: 계획 워커 스레드(M4, 필요할 때만).
 - **장애물 우회 (로컬 계획, 달리면서)** (`local_planner.cpp`, `executor.cpp` `handle_obstacles`/`restore_nominal`):
-  - 감지: 센서 반경(`--sensor-range`, 기본 3 m) 안의 동적 장애물(사각형 좌표)만 본다. 계획에는 `ObstacleMemory`(`obstacle_memory.hpp/cpp`, 엔진 비의존)가 돌려주는 `known` = 보이는 것 + 범위 밖 정지 장애물 기억을 쓴다 (`tick_logic` 에서 `update` 후 `handle_obstacles` 로 넘김). 규칙: 범위 안인데 안 보이면 치워진 것으로 보고 즉시 삭제, 움직이는 장애물(SIM/target/0.05 m 이상 이동)은 기억 안 함, ttl 기본 30 s(`--obstacle-memory`, 0=끔)이고 만료 뒤 같은 자리(0.3 m)에서 다시 보이면 2배(최대 `--obstacle-memory-max` 300 s). `CLEAR_OBSTACLE`/오더 종료로는 안 지우고 `set_map`/`force_relocalize`/텔레포트에서 지운다. `State.detected_obstacles`/`tick_straight` 는 기억이 아니라 지금 보이는 것만 쓴다. 시험 `physics_test.py memory`. 감지는 현재 위치만 쓰고 이동 예측은 없다(가로지르는 장애물에는 반응이 늦을 수 있다). 유효 지평선 = `min(--local-plan-radius, sensor_range)`.
+  - 감지: 센서 반경(`--sensor-range`, 기본 3 m) 안의 동적 장애물(사각형 좌표)만 본다. 계획에는 `ObstacleMemory`(`obstacle_memory.hpp/cpp`, 엔진 비의존)가 돌려주는 `known` = 보이는 것 + 범위 밖 정지 장애물 기억을 쓴다 (`tick_logic` 에서 `update` 후 `handle_obstacles` 로 넘김). 규칙: 범위 안인데 안 보이면 치워진 것으로 보고 즉시 삭제, 움직이는 장애물(SIM/다른 로봇/target/0.05 m 이상 이동)은 기억 안 함, ttl 기본 30 s(`--obstacle-memory`, 0=끔)이고 만료 뒤 같은 자리(0.3 m)에서 다시 보이면 2배(최대 `--obstacle-memory-max` 300 s). `CLEAR_OBSTACLE`/오더 종료로는 안 지우고 `set_map`/`force_relocalize`/텔레포트에서 지운다. `State.detected_obstacles`/`tick_straight` 는 기억이 아니라 지금 보이는 것만 쓴다. 시험 `physics_test.py memory`. 감지는 현재 위치만 쓰고 이동 예측은 없다(가로지르는 장애물에는 반응이 늦을 수 있다). 유효 지평선 = `min(--local-plan-radius, sensor_range)`.
   - `replan()` 이 구간의 정상 경로(`leg_nominal_`, 장애물 없이 계획한 곡선 경로)를 저장한다. 장애물이 있어도 정상 경로는 장애물 없이 만든다.
   - 현재 경로(`local_path`)가 장애물(+반폭 5 cm 덜)과 겹치지 않으면 그대로 간다(경로 유지). 겹치면 `--local-plan-rate`(5 Hz) 간격으로 `LocalPlanner::detour()`: 정상 경로 위 막힘 구간을 찾고 그 뒤 `rejoin_margin`(1 m) 지점(창 밖이면 창 안에서 가장 먼 자유 지점)을 합류점으로 삼아, 로봇 중심 반경 R 창(`plan_path_window`: 정적 팽창 grid 를 잘라 장애물 사각형 + 반폭 + `plan_margin` 0.15 m 를 막고 A*)에서 우회 경로를 구하고 정상 경로 꼬리를 이어 `smooth_polyline` 으로 다듬는다. 곡선은 `plan_margin` 의 절반까지만 코너를 자를 수 있다. 달리고 있어도 서지 않고 새 경로로 갈아탄다.
   - 합류점 보정 (`LocalPlanner::detour`): (1) 창 안 nominal 의 가장 뒤쪽 자유 지점으로 바로 가는 A* 가 "합류점 경유 + nominal 따라가기" 보다 `shortcut_gain`(1 m) 넘게 짧으면 그 경로를 쓴다. 우회로가 반대편으로 돌아 들어갈 때 목적지를 지나쳐 장애물 뒤 합류점까지 갔다 되돌아오던 문제를 막는다 (구간은 노드 하나라 nominal 중간을 건너뛰어도 된다, `physics_test.py shortcut`). (2) 합류점이 창 가장자리에 걸려 `rejoin_margin` 을 못 채우면(`short_rejoin`) 장애물에 바짝 붙은 급코너 + 수 cm 토막 구간이 생겨 로봇이 제자리에서 헌팅했다 (`detour` 시험 간헐 실패). 이때는 직선 시야가 열린 만큼 합류점을 건너뛰고 nominal 다음 꼭짓점으로 간다. (3) 우회/복귀 곡선화는 `smooth_path` 처럼 `extra_clearance`(5 cm) 넓힌 팽창 grid 를 쓴다 (좁은 복도 모퉁이 COLLISION 방지). 이 grid 는 `plan_segment_path` 가 미리 만들어 캐시한다 (큰 맵에서 첫 우회 tick 이 1 초 넘게 멈추지 않게).

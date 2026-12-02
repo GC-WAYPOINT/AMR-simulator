@@ -2,7 +2,7 @@
   "_설명": "synth3 실험 현장 (설계서 표 3.3). experiments/provision.py 가 FMS REST 로 등록한다. 좌표는 world m, theta rad. 대기 node 는 통로 입구에서 1.4 m 바깥(차체 반경 0.53 + 여유), 출구 node 는 통로 축에서 2 m 비켜나 어떤 대기 node 와도 겹치지 않는다 (겹치면 양방향 교착, 설계서 부록 A.4).",
   "map": {
     "dir": "maps/synth3",
-    "map_id": "floor-1",
+    "name": "floor-1",
     "files": [
       "fms_map.json",
       "edited_navi_gridmap.png"
