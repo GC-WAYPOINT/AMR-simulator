@@ -34,6 +34,7 @@ FMS(`fms_server`)는 형제 폴더 `../AMR-fms` 별도 리포(private)에 있고
 - `origin` = `GC-WAYPOINT/AMR-simulator` (public, 팀 메인). 개인 리포 `DaeHwanZZang/AMR-simulator` 와 `collab` 브랜치 운영은 2026-12-02 에 끝냈다.
 - **팀 개발 (2026-12-02~)**: 작업 단위는 GitHub 프로젝트 `GC-WAYPOINT/projects/3` 의 Task 이슈(`[요구ID] 기능`)다. 구성원별 브랜치 `dev/<이름>` 에서 구현하고 `main` 으로 PR 을 올린다. `main` 직접 push·병합은 팀장(DaeHwanZZang)만 한다 (리뷰 후 병합).
 - 버전 태그는 팀장이 `main` 에서 매긴다. 다른 구성원의 에이전트는 태그·force push 를 하지 않는다.
+- 브랜치 최신화는 `git merge origin/main` (rebase·force push 금지). 구성원 에이전트 작업 절차·보드 상태 변경·기술 결정은 [docs/team-agent-guide.md](docs/team-agent-guide.md) (AMR-fms 에도 같은 사본).
 - `viewer/`, `broker/` 는 `git subtree` 로 원본 이력을 보존해 합쳤다. 기준 태그 `v1.1` = PSO 작업 직전.
 
 ## 명령 (리포 루트에서 실행)
