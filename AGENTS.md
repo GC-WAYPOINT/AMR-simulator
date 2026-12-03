@@ -30,10 +30,10 @@ FMS(`fms_server`)는 형제 폴더 `../AMR-fms` 별도 리포(private)에 있고
 ## Git 운영
 
 - `origin` = `GC-WAYPOINT/AMR-simulator` (public, 팀 메인). 개인 리포 `DaeHwanZZang/AMR-simulator` 와 `collab` 브랜치 운영은 2026-12-02 에 끝냈다.
-- **팀 개발 (2026-12-02~)**: 작업 단위는 GitHub 프로젝트 `GC-WAYPOINT/projects/3` 의 Task 이슈(`[요구ID] 기능`)다. 구성원별 브랜치 `dev/<이름>` 에서 구현하고 `main` 으로 PR 을 올린다. `main` 직접 push·병합은 팀장(DaeHwanZZang)만 한다 (리뷰 후 병합).
+- **팀 개발 (2026-12-02~)**: 작업 단위는 GitHub 프로젝트 `GC-WAYPOINT/projects/3` 의 Task 이슈(`[요구ID] 기능`)다. 구성원별 브랜치 `dev/<이름>` 에서 구현하고 push 만 한다 (PR 을 올리지 않는다). 팀장(DaeHwanZZang)이 각 브랜치를 리뷰해 `main` 에 직접 병합한다.
 - 버전 태그는 팀장이 `main` 에서 매긴다. 다른 구성원의 에이전트는 태그·force push 를 하지 않는다.
 - 브랜치 최신화는 `git merge origin/main` (rebase·force push 금지). 구성원 에이전트 작업 절차·보드 상태 변경·기술 결정은 [docs/team-agent-guide.md](docs/team-agent-guide.md) (AMR-fms 에도 같은 사본).
-- **매일 23시 병합**: 작업 시작 때마다 `git fetch origin && git merge origin/main`. 그날 병합받을 내용은 22시까지 push·PR(병합되면 PR 이 닫히므로 다음 날 새로 연다), 23시에 팀장이 리뷰·병합한다. 충돌 난 PR 은 보류되고 작성자가 다음 날 푼다. 브랜치에는 버전·태그를 붙이지 않고, 점검일 전날 병합 뒤 팀장이 `main` 에 태그를 붙인다 (두 리포 같은 번호 `v0.x.y`, 가이드 4-1절).
+- **매일 23시 병합 (PR 없음, 2026-12-04~)**: 작업 시작 때마다 `git fetch origin && git merge origin/main`. 그날 병합받을 내용은 22시까지 `dev/<이름>` 에 push 하고 이슈에 작업 요약·상태·시험 결과를 댓글로 남긴다. PR 은 올리지 않는다. 23시에 팀장이 각 브랜치를 리뷰해 `main` 에 직접 병합한다. push 된 것은 병합 대상이므로 덜 된 작업은 push 하지 않는다. 충돌 나는 브랜치는 보류되고 작성자가 다음 날 푼다. 브랜치에는 버전·태그를 붙이지 않고, 점검일 전날 병합 뒤 팀장이 `main` 에 태그를 붙인다 (두 리포 같은 번호 `v0.x.y`, 가이드 4-1절).
 - `viewer/`, `broker/` 는 `git subtree` 로 원본 이력을 보존해 합쳤다. 기준 태그 `v1.1` = PSO 작업 직전.
 
 ## 명령 (리포 루트에서 실행)
