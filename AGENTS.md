@@ -22,7 +22,7 @@ FMS(`fms_server`)는 형제 폴더 `../AMR-fms` 별도 리포(private)에 있고
 
 - 사용자는 한국어로 소통한다. 코드 주석과 README 도 한국어로 쓰고 기존 스타일을 따른다.
 - push, 태그, 공개 리포 대상 작업은 사용자 확인 후에 한다. 이 리포는 public 이다.
-- 버전은 annotated 태그(`v1.0`~`v1.4`)로 매긴다. 사용자가 "버전 올려" 라고 하면 마지막 태그의 minor 를 +1 하고 태그 메시지에 변경 요약을 쓴다.
+- 버전은 annotated 태그로 매긴다. 2026-12-04 부터 AMR-fms 와 같은 번호 `v0.x.y` 를 쓴다 (`v0.4.1` 부터, 규칙은 `docs/team-agent-guide.md` 4-1절). `v1.0`~`v1.7` 은 이전 체계 이력이다. 태그 메시지에 변경 요약을 쓴다.
 - 기능을 바꾸면 README 와 이 파일의 해당 절도 같이 고친다.
 - 린트는 없다. 테스트는 단위 테스트(`make -C robot test`, 프레임워크 없이 `robot/tests/unit/check.hpp`)와 통합 테스트(`robot/tests/physics_test.py`), 시나리오 러너(`tools/run_scenario.py`)가 있다. 아래 "검증" 절.
 - `CLAUDE.md` 와 `AGENTS.md` 는 머리말만 다른 사본이다. 한쪽을 고치면 다른 쪽도 같이 고친다.
@@ -33,7 +33,7 @@ FMS(`fms_server`)는 형제 폴더 `../AMR-fms` 별도 리포(private)에 있고
 - **팀 개발 (2026-12-02~)**: 작업 단위는 GitHub 프로젝트 `GC-WAYPOINT/projects/3` 의 Task 이슈(`[요구ID] 기능`)다. 구성원별 브랜치 `dev/<이름>` 에서 구현하고 `main` 으로 PR 을 올린다. `main` 직접 push·병합은 팀장(DaeHwanZZang)만 한다 (리뷰 후 병합).
 - 버전 태그는 팀장이 `main` 에서 매긴다. 다른 구성원의 에이전트는 태그·force push 를 하지 않는다.
 - 브랜치 최신화는 `git merge origin/main` (rebase·force push 금지). 구성원 에이전트 작업 절차·보드 상태 변경·기술 결정은 [docs/team-agent-guide.md](docs/team-agent-guide.md) (AMR-fms 에도 같은 사본).
-- **매일 23시 병합**: 작업 시작 때마다 `git fetch origin && git merge origin/main`. 그날 병합받을 내용은 22시까지 push·PR(병합되면 PR 이 닫히므로 다음 날 새로 연다), 23시에 팀장이 리뷰·병합한다. 충돌 난 PR 은 보류되고 작성자가 다음 날 푼다. 브랜치에는 버전·태그를 붙이지 않고, 점검일 전날 병합 뒤 팀장이 `main` 에 태그(minor +1)를 붙인다.
+- **매일 23시 병합**: 작업 시작 때마다 `git fetch origin && git merge origin/main`. 그날 병합받을 내용은 22시까지 push·PR(병합되면 PR 이 닫히므로 다음 날 새로 연다), 23시에 팀장이 리뷰·병합한다. 충돌 난 PR 은 보류되고 작성자가 다음 날 푼다. 브랜치에는 버전·태그를 붙이지 않고, 점검일 전날 병합 뒤 팀장이 `main` 에 태그를 붙인다 (두 리포 같은 번호 `v0.x.y`, 가이드 4-1절).
 - `viewer/`, `broker/` 는 `git subtree` 로 원본 이력을 보존해 합쳤다. 기준 태그 `v1.1` = PSO 작업 직전.
 
 ## 명령 (리포 루트에서 실행)
