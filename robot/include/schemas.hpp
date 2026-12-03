@@ -43,6 +43,8 @@ enum class InstantActionType {
     CANCEL_ORDER, PAUSE, RESUME, RESET_ERROR, SET_MAP, INJECT_FAULT,
     INJECT_OBSTACLE, CLEAR_OBSTACLE, START_OBSTACLE_ZONE, STOP_OBSTACLE_ZONE,
     INIT_POSITION,  // 위치 힌트. params: x, y (필수), theta (기본 0), map_id (선택, 지금 맵 uid 와 다르면 무시)
+    EMERGENCY_STOP, RELEASE_ESTOP,  // 원격 비상정지 / 해제 (params: reason 선택). 제어판 E-STOP 과 같은 래치 (SIM-09)
+    CLEAR_FAULT,    // 점진 장애 해제 (params: fault 선택, 없으면 전부). INJECT_FAULT 점진 유형과 짝 (SIM-10)
 };
 
 std::string to_string(RobotState v);

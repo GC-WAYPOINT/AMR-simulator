@@ -79,6 +79,9 @@ std::string to_string(InstantActionType v) {
         case InstantActionType::START_OBSTACLE_ZONE: return "START_OBSTACLE_ZONE";
         case InstantActionType::STOP_OBSTACLE_ZONE: return "STOP_OBSTACLE_ZONE";
         case InstantActionType::INIT_POSITION: return "INIT_POSITION";
+        case InstantActionType::EMERGENCY_STOP: return "EMERGENCY_STOP";
+        case InstantActionType::RELEASE_ESTOP: return "RELEASE_ESTOP";
+        case InstantActionType::CLEAR_FAULT: return "CLEAR_FAULT";
     }
     return "PAUSE";
 }
@@ -153,6 +156,9 @@ InstantActionType instant_action_type_from(const std::string& s) {
     if (s == "START_OBSTACLE_ZONE") return InstantActionType::START_OBSTACLE_ZONE;
     if (s == "STOP_OBSTACLE_ZONE") return InstantActionType::STOP_OBSTACLE_ZONE;
     if (s == "INIT_POSITION") return InstantActionType::INIT_POSITION;
+    if (s == "EMERGENCY_STOP") return InstantActionType::EMERGENCY_STOP;
+    if (s == "RELEASE_ESTOP") return InstantActionType::RELEASE_ESTOP;
+    if (s == "CLEAR_FAULT") return InstantActionType::CLEAR_FAULT;
     throw ValidationError("unknown InstantActionType: " + s);
 }
 

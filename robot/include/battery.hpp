@@ -22,6 +22,7 @@ public:
     double load_factor = 0.0;        // 적재물 1개당 주행·가감속 소모 증가 비율 (0.3 = +30 %)
     double efficiency = 1.0;         // 로봇 개체 편차: 모든 소모에 곱한다 (seed 로 정한다)
     int loads = 0;                   // 지금 싣고 있는 적재물 수 (executor 가 PICK/DROP 완료 때 맞춘다)
+    double fault_factor = 1.0;       // 점진 장애 BATTERY_DRAIN 배율 (executor 가 매 tick 맞춘다, 1 = 정상)
 
     explicit BatterySim(double charge_ = 100.0, double idle_drain_ = 0.01, double move_drain_ = 0.05,
                          double charge_rate_ = 1.0, double max_velocity_ = 1.2)
@@ -48,7 +49,7 @@ public:
         const double speed_ratio = max_velocity > 0 ? std::min(1.0, std::abs(velocity) / max_velocity) : 0.0;
         const double accel_ratio = max_acceleration > 0 ? std::min(1.0, accel / max_acceleration) : 0.0;
         const double load_mult = 1.0 + load_factor * std::max(0, loads);
-        return efficiency * (idle_drain + load_mult * (move_drain * speed_ratio + accel_drain * accel_ratio));
+        return fault_factor * efficiency * (idle_drain + load_mult * (move_drain * speed_ratio + accel_drain * accel_ratio));
     }
 
     std::optional<double> estimated_runtime() const {

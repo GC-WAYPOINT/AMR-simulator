@@ -66,7 +66,8 @@ scripts/stop.sh             # scripts/launch.sh 가 띄운 로봇 종료
 build/bin/send_order AMR-001 --path 2,1 5,1 --order-id o1
 build/bin/send_order AMR-001 --path 14.75,5,0 --order-id d1 --action DOCK --param entry=BACKWARD --param undock_distance=0.6 --param min_charge=80   # 마지막 노드에 액션 (X,Y[,THETA])
 build/bin/send_order AMR-001 --script scripts/examples/demo_job.txt   # 텍스트 스크립트 -> Order 1개 (--dry-run 이면 발행 없이 노드/액션만 출력)
-build/bin/send_order AMR-001 --instant PAUSE          # CANCEL_ORDER|PAUSE|RESUME|RESET_ERROR|INJECT_FAULT
+build/bin/send_order AMR-001 --instant PAUSE          # CANCEL_ORDER|PAUSE|RESUME|RESET_ERROR|EMERGENCY_STOP|RELEASE_ESTOP|INJECT_FAULT|CLEAR_FAULT
+build/bin/send_order AMR-001 --instant INJECT_FAULT --fault SPEED_DEGRADE --param factor=0.6 --param ramp_sec=30   # 점진 장애 (README 표)
 
 # 장애물 (--world = 모든 로봇/뷰어가 같이 보는 월드 장애물, 로봇 ID = 그 로봇에게만 보이는 것)
 build/bin/place_obstacle --world --x 10 --y 6 --width 0.6 --height 0.6 --obstacle-id box   # 지우기: --world --clear --obstacle-id box
@@ -117,7 +118,7 @@ DOCK/PARK, 충전기·배터리, 충돌, 일시정지/취소, 벽 안 시작, �
 .venv/bin/python robot/tests/physics_test.py detour memory
 ```
 
-이름(`physics_test.py` 맨 아래 `ALL`): `move straight dock collision default script curve lazy pause ghost lowfric slip loop longrun obstacle collide_obstacle robots world reroute memory shortcut navigation detour detour_clear zone dockint gui topic estimate localization unlocalized charger battery battery_model workzone`. 새 시나리오는 `test_*` 함수를 만들고 `ALL` 에 등록한다.
+이름(`physics_test.py` 맨 아래 `ALL`): `move straight dock collision default script curve lazy pause estop fault ghost lowfric slip loop longrun obstacle collide_obstacle robots world reroute memory shortcut navigation detour detour_clear zone dockint gui topic estimate localization unlocalized charger battery battery_model workzone`. 새 시나리오는 `test_*` 함수를 만들고 `ALL` 에 등록한다.
 
 다중 로봇은 시나리오 러너로 본다: `.venv/bin/python tools/run_scenario.py scripts/scenarios/<이름>.json [--viewer] [--time-scale N] [--keep]`. 시나리오 JSON 은 `map`, `robots[{id,x,y,theta,at,args}]`, `obstacles[{id,x,y,width,height,at,clear_at}]`(월드 장애물), `orders[{robot,at,path|script,action,params}]`, `expect[{robot,pose,tol} | {no_fatal} | {min_separation} | {robot,error}]`, `timeout` 이고 시각은 시뮬 초다. `min_separation` 은 `physics` 토픽 참 자세로 잰 로봇 쌍의 최소 중심 거리다. 예시: `head_on`(정면 교차), `parked`(서 있는 로봇 우회), `late_join`(장애물을 먼저 놓고 로봇을 나중에 띄움), `crossing_staggered`(시차 직각 교차)는 통과하고, `crossing`(동시 직각 교차)은 **알려진 한계라 실패한다** (아래 "공유 세계").
 
@@ -184,7 +185,10 @@ CI(`.github/workflows/ci.yml`): macOS 는 빌드 + 단위 테스트 + 통합 일
   - 힌트를 받으면 LOCALIZING -> `localize_time`(1 s) 뒤 가상 라이다 스캔 매칭(`scan_matcher.cpp`, 360빔/20 m/노이즈 0.02 m)으로 LOCALIZED 또는 WARNING `LOCALIZATION_FAILED`(UNLOCALIZED 로 남음). 힌트는 ±1.5 m, ±30° 안이어야 한다. 점수는 `State.localization_score`. `Localizer` 의 추적 보정(`set_tracking`)은 LOCALIZED 일 때만 켜진다. 시작 직후 기본 경로는 `force_relocalize` 한 번으로 이 상태를 만든다.
   - `State.localization` 필드와 `INIT_POSITION` 액션(params x, y, theta, 선택 map_id)이 프로토콜에 추가됐다. `viewer/common/schemas.py` 도 같이 고쳤다 (FMS 원본 `AMR-fms/common` 과 동일).
   - 충전기: 맵 폴더의 `chargers.json`(`chargers.cpp`). `chargers.json` 이 **있는 맵에서만** DOCK 이 충전기 근처(0.3 m/0.35 rad)·진입 방향·자세(0.06 m/0.1 rad)를 검사해 `DOCK_FAILED` 를 낸다. 없는 맵은 예전처럼 충전기 없이 DOCK 을 받는다. `CHARGE` 가 충전기 밖이면 `CHARGE_FAILED`.
-  - 배터리: `--battery-low`(기본 20, WARNING `LOW_BATTERY`), `--battery-critical`(기본 5, FATAL `BATTERY_CRITICAL` 이면 DOCK 오더만 받음), 0% 는 `BATTERY_EMPTY`.
+  - 배터리: `--battery-low`(기본 20, WARNING `LOW_BATTERY`), `--battery-critical`(기본 5, FATAL `BATTERY_CRITICAL` 이면 DOCK 오더만 받음), 0% 는 FATAL `BATTERY_DEPLETED`(설계서 RE-04, 예전 이름 `BATTERY_EMPTY`).
+  - 원격 비상정지 (SIM-09): instant `EMERGENCY_STOP`/`RELEASE_ESTOP` → `set_estop(true/false)`. 제어판 E-STOP 과 같은 래치이고 오더를 지우지 않는다. 해제하면 `resume_motion` 이 현재 위치에서 다시 계획한다.
+  - 점진 장애 (SIM-10, `faults.hpp/cpp` `FaultInjector`): `INJECT_FAULT` 의 `fault` 가 `SPEED_DEGRADE`(speed_cap 에 `max_velocity × factor`)·`BATTERY_DRAIN`(`BatterySim::fault_factor`)·`POSE_NOISE`(`build_state` 의 pose 에만 잡음)·`STALL`(`tick_logic` 에서 `hold`, sub_state MOVING 유지)이면 점진 처리, 그 밖은 예전처럼 FATAL. `ramp_sec`/`duration_sec`, `CLEAR_FAULT`(params `fault` 선택). **state·errors[] 에 넣지 않는다** (AI-3 가 정답을 보게 되므로, 설계서 8.4). 로그 `FAULT_INJECTED`/`FAULT_CLEARED`, `Recorder` 의 `fault` 열. 난수 `fault_rng` 는 main 이 `--seed`+ID 로 시드. 시험 `make -C robot test fault exec_`, `physics_test.py estop fault`.
+  - 오류 보고 (SIM-19): `ORDER_REJECTED`(WARNING, `accept_order` 의 상태 부적합·배터리 위험 거절, `reject_order`. 받은 오더가 있으면 지움), `MAP_SYNC_FAILED`(WARNING, `MapSync::take_failure` → `report_map_sync_failed`, `set_map` 에서 지움). 같은 종류 WARNING 은 하나만 둔다 (`set_warning`).
   - 배터리 소모 모델 (`battery.hpp`): 소모율(%/s) = `efficiency × (idle + (1 + load_factor × 적재물 수) × (move × |v|/vmax + accel × |a|/amax))`. 옵션 `--battery-idle-drain`(0.01) `--battery-move-drain`(0.05) `--battery-accel-drain`(0) `--battery-load-factor`(0) `--battery-variation`(0, 개체 편차 표준편차 → `efficiency`, `--seed`+ID 로 고정, 0.7~1.3). 기본값이면 예전 공식과 같다. 적재물 수는 `payload_id` 가 있는 PICK/DROP 완료 때 `update_loads` 가 맞춘다 (payload_id 없는 PICK 은 적재로 안 센다). 가감속은 연속 step 의 속도 차이라 정지 분기로 바뀌는 첫 tick 이 제동 소모 한 번으로 잡힌다. 시험 `make -C robot test battery`, `physics_test.py battery_model`(적재 시 소모 2배 확인).
   - 교통 구역: 맵 폴더 `annotations.json` 의 `occupancy` 구역과 노드 `allowed_zone_ids`, `Order.traffic_control`. 허가 없는 구역은 재계획에서 막고 직선 이동은 `TRAFFIC_BLOCKED`(FATAL). 구역 정의는 FMS 가 만든 번들에서 온다 (이 리포에는 편집기가 없다).
   - 감속 구역: `annotations.json` 의 `type=slow` 구역(다각형 + `speed_limit` m/s). `map_model.cpp` 가 `slow_zones` 로 읽고, `tick_logic` 이 매 tick `MapModel::speed_limit_at(추정 x, y)` 를 `kinematics.speed_cap` 에 건다 (겹치면 가장 낮은 값). 주행을 막지 않고 경로계획에도 안 쓴다. 값이 잘못된 구역은 그 구역만 건너뛰고 맵은 거부하지 않는다. 다각형 판정은 `common/map_annotations.py` `Zone.contains` 와 같은 ray casting 이다.
@@ -248,7 +252,7 @@ CI(`.github/workflows/ci.yml`): macOS 는 빌드 + 단위 테스트 + 통합 일
   - `State.loads` (`LoadInfo{tray, payload_id}`): `payload_id` 가 있는 PICK 이 끝나면 비어 있는 가장 낮은 칸(`T1`, `T2`, ...)에 싣고, DROP 이 끝나면 내린다 (`executor.cpp` `update_loads`). FMS 가 장부와 대조한다.
   - 프로토콜 밖 토픽 (FMS 와 맞출 필요 없음): `fms/v1/{id}/physics`(위 "물리". 다른 로봇도 구독한다, 빈 페이로드 = 그 로봇 종료), `sim/v1/{id}/navigation`(위 "Global 경로"), `sim/v1/{id}/teleport`(수신. JSON `x`, `y` 필수, `theta`/`map_id` 선택 -> `executor.sim_teleport`), `sim/v1/world/obstacles/{id}`(수신, retained, 위 "공유 세계").
   - `Action.params`(v1.4 추가, float|str|bool map): STRAIGHT/DOCK/PARK 필수 인자. 검증은 `schemas.cpp` `check_action_params()` 와 `viewer/common/schemas.py` `Action._check_params` 가 같은 규칙 (FMS 원본 `AMR-fms/common/schemas.py` 도 동일).
-  - InstantAction 종류: `CANCEL_ORDER, PAUSE, RESUME, RESET_ERROR, SET_MAP, INIT_POSITION, INJECT_FAULT, INJECT_OBSTACLE, CLEAR_OBSTACLE, START_OBSTACLE_ZONE, STOP_OBSTACLE_ZONE`.
+  - InstantAction 종류: `CANCEL_ORDER, PAUSE, RESUME, RESET_ERROR, SET_MAP, INIT_POSITION, INJECT_FAULT, CLEAR_FAULT, EMERGENCY_STOP, RELEASE_ESTOP, INJECT_OBSTACLE, CLEAR_OBSTACLE, START_OBSTACLE_ZONE, STOP_OBSTACLE_ZONE`.
   - `comm.cpp` 는 libmosquitto 래퍼다 (LWT, 재접속, `connection` retained 토픽).
   - **스키마 변경은 FMS 쪽과 맞춰야 한다.** 원본은 `AMR-fms/common/{schemas,map_model,map_annotations}.py` 이고 `viewer/common/` 은 바이트 동일 사본이다. 원본을 먼저 고치고 `cp` 로 사본을 갱신한 뒤 C++ 를 포팅한다 (AMR-fms `fms_server/tests/test_common_sync.py` 가 사본 일치를 검사). 커밋은 리포마다 따로 한다.
 - **맵 로드/동기화**: `map_model.cpp` 가 `fms_map.json` 과 그 `image` png(`stb_image`)를 읽는다. `SET_MAP` 을 받으면 `map_sync.cpp` 가 zip 을 받아 `map_cache/<map_uid>/` 에 풀고 `State.map_id/map_version` 으로 보고한다. FMS 는 이 값이 일치하는 로봇에만 job 을 배정한다.

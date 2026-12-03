@@ -341,6 +341,8 @@ int main(int argc, char** argv) {
         executor.lidar_rng.seed(seed_from_string(args.seed ? (std::to_string(*args.seed) + "-" + args.id + "-lidar")
                                                            : (args.id + "-lidar")));
     }
+    executor.fault_rng.seed(seed_from_string(args.seed ? (std::to_string(*args.seed) + "-" + args.id + "-fault")
+                                                       : (args.id + "-fault")));
     if (args.require_localization) {
         // 켜자마자는 자기 위치를 모른다. 위치 힌트(INIT_POSITION / 제어판) 또는 강제 로컬라이징이 있어야 주행한다
         log::warning("[%s] started UNLOCALIZED: give a pose hint (INIT_POSITION or control panel) before driving",
@@ -441,6 +443,7 @@ int main(int argc, char** argv) {
                     executor.sim_teleport(t.x, t.y, t.theta, t.map_id);
                 } else executor.handle_instant(std::get<InstantAction>(msg));
             }
+            if (auto fail = map_sync.take_failure()) executor.report_map_sync_failed(fail->map_uid, fail->map_version, fail->error);
             if (auto ready = map_sync.take_ready()) {
                 auto previous = std::move(synced_map);  // 교체 후 해제
                 synced_map = std::move(ready->model);

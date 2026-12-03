@@ -101,6 +101,13 @@ std::optional<MapSync::Ready> MapSync::take_ready() {
     return out;
 }
 
+std::optional<MapSync::Failure> MapSync::take_failure() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto out = std::move(failure_);
+    failure_.reset();
+    return out;
+}
+
 MapSync::Status MapSync::status() const {
     std::lock_guard<std::mutex> lock(mutex_);
     return Status{state_, status_uid_, status_version_, error_};
@@ -202,6 +209,10 @@ void MapSync::run_job(const Job& job) {
                   real_version.c_str());
     } catch (const std::exception& e) {
         set_status(MapSyncState::FAILED, job.map_uid, job.map_version, e.what());
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            failure_ = Failure{job.map_uid, job.map_version, e.what()};
+        }
         log::error("[%s] map sync 실패: %s", robot_id_.c_str(), e.what());
     }
 }

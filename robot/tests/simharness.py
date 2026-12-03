@@ -110,8 +110,9 @@ class Robot:
             print("send_order failed", r.stdout, r.stderr)
         return r.returncode == 0
 
-    def instant(self, kind):
-        subprocess.run([f"{REPO}/build/bin/send_order", self.rid, "--port", str(PORT), "--instant", kind], capture_output=True)
+    def instant(self, kind, *extra):
+        """즉시 명령. extra 는 send_order 인자 그대로 (예: "--fault", "STALL", "--param", "prob=0.5")"""
+        subprocess.run([f"{REPO}/build/bin/send_order", self.rid, "--port", str(PORT), "--instant", kind, *extra], capture_output=True)
 
     def hint(self, x, y, theta=0.0):
         subprocess.run([f"{REPO}/build/bin/send_order", self.rid, "--port", str(PORT), "--instant", "INIT_POSITION",

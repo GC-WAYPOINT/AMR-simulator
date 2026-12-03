@@ -183,8 +183,8 @@ def test_battery():
 
     r = Robot("B3", 3, 6, extra=["--battery", "0.15"])
     r.order("b5", ["40,6"])
-    s = r.wait(lambda s: has_err(s, "BATTERY_EMPTY"), 30)
-    check("battery: empty -> FATAL BATTERY_EMPTY", s is not None and s["state"] == "ERROR", f"state={s and (s['state'], s['battery'])}")
+    s = r.wait(lambda s: has_err(s, "BATTERY_DEPLETED"), 30)
+    check("battery: empty -> FATAL BATTERY_DEPLETED", s is not None and s["state"] == "ERROR", f"state={s and (s['state'], s['battery'])}")
     time.sleep(1.0)
     p0 = r.pose()
     r.instant("RESET_ERROR")
@@ -193,7 +193,7 @@ def test_battery():
     time.sleep(2.0)
     p1 = r.pose()
     check("battery: empty robot cannot drive (even after reset / DOCK order)",
-          dist((p0["x"], p0["y"]), (p1["x"], p1["y"])) < 0.02 and has_err(r.state, "BATTERY_EMPTY"),
+          dist((p0["x"], p0["y"]), (p1["x"], p1["y"])) < 0.02 and has_err(r.state, "BATTERY_DEPLETED"),
           f"moved={dist((p0['x'], p0['y']), (p1['x'], p1['y'])):.3f} state={r.state['state']}")
     r.stop()
 
@@ -241,6 +241,53 @@ def test_pause_cancel():
     s = r.idle_done("q2", 30)
     p3 = r.pose()
     check("cancel: next order runs fine", s is not None and abs(p3["x"] - (p["x"] + 3)) < 0.04, f"pose={p3}")
+    r.stop()
+
+
+def test_remote_estop():
+    """SIM-09: MQTT EMERGENCY_STOP 으로 바로 서고(EMERGENCY, 오더 유지), RELEASE_ESTOP 뒤 남은 경로를 이어 간다."""
+    r = Robot("E1", 3, 3)
+    r.order("es1", ["20,3,0"])
+    r.wait(lambda s: s["velocity"] > 0.8, 15)
+    r.instant("EMERGENCY_STOP", "--param", "reason=test")
+    s = r.wait(lambda s: s["state"] == "EMERGENCY", 3)
+    check("estop: EMERGENCY reported", s is not None, f"state={r.state['state']}")
+    time.sleep(0.5)
+    p = r.pose()
+    check("estop: stopped and order kept", r.state["velocity"] < 0.02 and r.state["order_id"] == "es1",
+          f"v={r.state['velocity']} order={r.state['order_id']}")
+    time.sleep(1.0)
+    p2 = r.pose()
+    check("estop: stays still", dist((p["x"], p["y"]), (p2["x"], p2["y"])) < 0.01)
+    r.instant("RELEASE_ESTOP")
+    s = r.idle_done("es1", 40)
+    p3 = r.pose()
+    check("estop: release resumes to the goal", s is not None and dist((p3["x"], p3["y"]), (20, 3)) < 0.05,
+          f"pose={p3} state={r.state['state']}")
+    r.stop()
+
+
+def test_gradual_fault():
+    """SIM-10: SPEED_DEGRADE 는 최고 속도만 낮추고 state·errors[] 는 그대로, CLEAR_FAULT 로 원래 속도. 그 밖의 이름은 즉시 FATAL."""
+    r = Robot("G1", 3, 3)
+    r.order("gf1", ["22,3,0"])
+    r.wait(lambda s: s["velocity"] > 1.1, 15)  # 최고 속도 1.2 m/s 로 달리는 중
+    v0 = 1.2
+    r.instant("INJECT_FAULT", "--fault", "SPEED_DEGRADE", "--param", "factor=0.5", "--param", "ramp_sec=0")
+    time.sleep(3.0)
+    vs = [s["velocity"] for s in r.states[-5:]]
+    check("fault: speed degraded", max(vs) < 0.5 * v0 + 0.08, f"v0={v0:.2f} now={vs}")
+    check("fault: not reported (state BUSY, no errors)", r.state["state"] == "BUSY" and not r.state["errors"],
+          f"state={r.state['state']} errors={r.state['errors']}")
+    r.instant("CLEAR_FAULT")
+    s = r.wait(lambda s: s["velocity"] > 0.8, 10)
+    check("fault: CLEAR_FAULT restores speed", s is not None, f"v={r.state['velocity']}")
+    r.instant("INJECT_FAULT", "--fault", "MOTOR_FAULT")
+    s = r.wait(lambda s: s["state"] == "ERROR", 3)
+    check("fault: other names are FATAL", s is not None and has_err(s, "MOTOR_FAULT"), f"errors={r.state['errors']}")
+    with open(f"{SCR}/G1.log") as f:
+        log = f.read()
+    check("fault: inject/clear logged", "FAULT_INJECTED SPEED_DEGRADE" in log and "FAULT_CLEARED SPEED_DEGRADE" in log)
     r.stop()
 
 
@@ -915,7 +962,7 @@ def test_work_zone():
 ALL = {
     "move": test_move, "straight": test_straight, "dock": test_dock_park, "collision": test_collision,
     "default": test_default_localized, "script": test_script, "curve": test_curve, "lazy": test_lazy_plan,
-    "pause": test_pause_cancel, "ghost": test_ghost_start, "lowfric": test_low_friction, "slip": test_normal_slip_small,
+    "pause": test_pause_cancel, "estop": test_remote_estop, "fault": test_gradual_fault, "ghost": test_ghost_start, "lowfric": test_low_friction, "slip": test_normal_slip_small,
     "loop": test_loop_map, "longrun": test_longrun, "obstacle": test_obstacle, "collide_obstacle": test_collide_obstacle, "robots": test_robots, "world": test_world, "reroute": test_reroute, "memory": test_memory, "shortcut": test_shortcut, "navigation": test_navigation, "detour": test_detour, "detour_clear": test_detour_clear, "zone": test_zone_obstacles, "dockint": test_dock_interrupt, "gui": test_gui_offscreen, "topic": test_physics_topic, "estimate": test_estimated_pose, "localization": test_localization, "unlocalized": test_unlocalized, "charger": test_charger, "battery": test_battery, "battery_model": test_battery_model, "workzone": test_work_zone,
 }
 
