@@ -9,6 +9,9 @@
 | `provision.py` | 스펙을 FMS REST 로 등록 (현장 → 맵 업로드·활성화 → 존 → 충전기 → 목적지 → 로봇). `--no-zones` = 조건 ① |
 | `smoke_synth3.py` | 격리 브로커·FMS(빈 포트, 임시 데이터 폴더) + 로봇 2대로 주 통로 양방향 동시 주문 1회. 종료 코드 0 = 통과 |
 | `stress_learn_vendor.py` | 학습용벤더(learn_vendor) cleanroom 연속 운전 시험 (로봇 N대, 상차 → 하차, 하차 칸 배정기) + 실제 FMS 에 배치 반영(`setup`). 아래 절 |
+| `mqtt_logger.py` | AIS-01: `fms/v1/#` 원시 메시지를 받은 시각과 함께 `{run}/mqtt.jsonl.gz` 로 기록 (한 줄 `{ts_recv, topic, payload}`, 설계서 표 3.5). 단독 실행 또는 `MqttLogger` 클래스. 아래 절 |
+| `run_meta.py` | AIS-02: 실행 메타 `{run}/meta.json` (시나리오·seed·대수·조건·리포 커밋 해시·CPU 최대 사용률, 90% 초과면 `INVALID`). `RunMeta` 클래스 |
+| `test_run_logging.py` | 위 둘의 시험 (자체 mosquitto 빈 포트). `.venv/bin/python experiments/test_run_logging.py` |
 | `check_learn_vendor_routes.py` | learn_vendor zone 안을 FMS `ZonePlanner` 로 오프라인 검사 (경로 거절·존별 통과 빈도, 수십 초) |
 | `learn_vendor_zones/*.json` | 시험한 zone 안 v1(원안)~v26 (v26_airshower = 문 2·3 에어샤워 감속, AI 적용 실험 조건). 1 배속은 v16_final, **1.2 m/s·2 배속 연속 운전은 v22_fast** (v16 + 남쪽 틈·복도 띠·하차 칸 앞 감속 구역) |
 | `analyze_congestion.py` | AI-1 검증: 운행 폴더들의 배정 스냅샷 → 존 입구 대기 시간 예측, 예약 수 규칙 vs 회귀 트리 MAE (운행 단위 교차검증). scikit-learn 필요 |
@@ -21,6 +24,32 @@
 .venv/bin/python experiments/smoke_synth3.py --viewer --no-zones # 조건 ①: 로봇끼리 서로 피한다
 .venv/bin/python experiments/provision.py experiments/sites/synth3.json --fms http://127.0.0.1:8765 --site exp --robots AMR-01,AMR-02
 ```
+
+## 원시 기록과 실행 메타 (AIS-01·02)
+
+실험 실행 하나 = 폴더 하나(`logs/{run_id}/`)다. `stress_learn_vendor.py run` 은 이 폴더에 `mqtt.jsonl.gz`·`meta.json` 을 자동으로 쓴다
+(`--no-mqtt-log` 로 원시 기록 끄기, `--mqtt-exclude physics` 로 20 Hz 디버그 토픽 빼기 — 2 대 1 분 실행에서 전체 3465 건 중 physics 가 2833 건).
+다른 러너에서 쓰거나 손으로 기록할 때:
+
+```bash
+# 리포 루트에서. 브로커에 붙어 Ctrl+C(또는 --duration 초)까지 기록
+.venv/bin/python experiments/mqtt_logger.py --out logs/my_run --port 1883 [--exclude physics]
+```
+
+```python
+from mqtt_logger import MqttLogger
+from run_meta import RunMeta
+meta = RunMeta(run_dir, scenario="learn_vendor/cleanroom", seed=1, robots=10, condition="cond3").start()
+log = MqttLogger(run_dir, "127.0.0.1", port).start()   # 로봇을 띄우기 전에 (첫 State·Factsheet 부터)
+...
+log.stop(); meta.finish("DONE", mqtt_log=log.summary())
+```
+
+- `meta.json` 키: `run_id scenario seed robots condition commits{AMR-simulator,AMR-fms: commit branch describe dirty} cpu_max cpu_max_raw cpu_mean
+  cpu_samples cpu_window_s cpu_source status invalid_reason started_at finished_at host platform` + 러너가 더한 값. 커밋은 실행 시작 때 고정한다.
+- CPU 는 시스템 전체 사용률을 1 초마다 잰다(psutil, `requirements.txt`). `cpu_max` = 5 초 이동 평균의 최댓값이라 순간 튐 하나로는 무효가 되지 않는다.
+  psutil 이 없으면 Linux `/proc/stat`, 그것도 없으면 load average 근사(`cpu_source` 에 적힌다).
+- Cloud Storage 업로드(`raw/{run_id}/`)와 FMS 실행 기록(API-134·136)은 아직 없다.
 
 ## synth3 좌표 (world m, 맵 `maps/synth3`, 레이아웃 `tools/map_layouts/synth3.txt`)
 

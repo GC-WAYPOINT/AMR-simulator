@@ -15,6 +15,8 @@ run:
   하차 칸 배정기(기본): 상차를 마친 로봇은 상차 지점에서 기다렸다가 빈 하차 칸으로 하차 작업을 받는다
   (--no-dispatch 면 상차 -> 무작위 하차를 한 작업으로).
 - 30 초마다 진행 상황, 끝나면 처리량·로봇 가동률·교착/정체·존별 대기 시간을 출력하고 logs 폴더에 summary.json 을 남긴다.
+- 같은 logs 폴더에 mqtt.jsonl.gz(fms/v1/# 원시 메시지, AIS-01, --no-mqtt-log 로 끔)와 meta.json(시나리오·seed·대수·조건·
+  리포 커밋 해시·CPU 최대 사용률, AIS-02. CPU 90% 초과면 status INVALID)을 쓴다.
 - 교착(traffic.deadlock) 또는 진전 없음(--stuck-s 동안 완료 0)이면 일찍 멈춘다 (--keep 이면 Enter 까지 그대로 둔다).
 
 setup: 같은 배치를 지정한 FMS 에 한다 (이미 있는 이름은 건너뛴다). --zones FILE 이면 zone 도 그 파일과 같게 맞춘다
@@ -41,7 +43,9 @@ from pathlib import Path
 from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from mqtt_logger import MqttLogger  # noqa: E402
 from provision import Fms, ProvisionError  # noqa: E402
+from run_meta import RunMeta  # noqa: E402
 
 REPO = Path(__file__).resolve().parent.parent
 FMS_DIR = Path(os.environ.get("AMR_FMS_DIR", REPO.parent / "AMR-fms"))
@@ -362,11 +366,26 @@ def run(a):
     robots = [f"AMR-{i:03d}" for i in range(1, a.robots + 1)]
     rng = random.Random(a.seed)
     summary = {}
+    # 실행 메타 (AIS-02): 시작 시점 커밋 해시를 고정하고 CPU 사용률 표본을 모은다. 끝나면 meta.json
+    meta = RunMeta(logs, scenario=f"{SITE}/{a.map}", seed=a.seed, robots=a.robots, condition=a.door_policy,
+                   extra={"runner": "stress_learn_vendor", "minutes_planned": a.minutes, "time_scale": a.time_scale,
+                          "dispatch": a.dispatch, "zones_file": a.zones, "robot_args": robot_args(a)}).start()
+    mlog = None
+    run_status = "FAILED"
     try:
         copy_site(src_root, tmp / "fms", SITE, Path(a.zones) if a.zones else None, a.map)
         conf = tmp / "mosquitto.conf"
         conf.write_text(f"listener {mport} 127.0.0.1\nallow_anonymous true\npersistence false\n")
         spawn("broker", [shutil.which("mosquitto") or "/opt/homebrew/sbin/mosquitto", "-c", str(conf)], REPO)
+        if a.mqtt_log:  # 원시 메시지 기록 (AIS-01): 로봇보다 먼저 구독해야 첫 State·Factsheet 부터 남는다
+            for _ in range(50):
+                try:
+                    mlog = MqttLogger(logs, "127.0.0.1", mport, exclude=tuple(a.mqtt_exclude)).start(timeout=2)
+                    break
+                except (ConnectionError, OSError):
+                    time.sleep(0.1)
+            else:
+                print("mqtt_logger: 브로커 접속 실패 -- 원시 기록 없이 진행", flush=True)
         env = dict(os.environ, FMS_MQTT_HOST="127.0.0.1", FMS_MQTT_PORT=str(mport), FMS_DATA_ROOT=str(tmp / "fms"),
                    FMS_PUBLIC_URL=f"http://127.0.0.1:{hport}", FMS_ELEVATOR_SIM="0", FMS_DOOR_SIM="0")
         spawn("fms", [str(FMS_DIR / ".venv/bin/uvicorn"), "fms_server.main:app", "--host", "127.0.0.1",
@@ -797,6 +816,9 @@ def run(a):
                    "trip_s_mean": round(sum(d["trip_s"] for d in decisions if "trip_s" in d) / max(sum("trip_s" in d for d in decisions), 1), 1),
                    "dispatch": a.dispatch, "event_kinds": dict(kinds), "zones_file": a.zones,
                    "map": a.map, "robots": a.robots, "seed": a.seed, "zone_names": zone_names}
+        run_status = "DONE" if stop_reason == "시간 종료" else "FAILED"
+        summary["commits"] = meta.commits
+        summary.update({k: v for k, v in meta.cpu_stats().items() if k in ("cpu_max", "cpu_max_raw", "cpu_mean")})
         (logs / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2))
         (logs / "events.json").write_text(json.dumps(mon.events, ensure_ascii=False))
         (logs / "decisions.json").write_text(json.dumps(decisions, ensure_ascii=False))
@@ -819,6 +841,13 @@ def run(a):
             input(f"격리 FMS {base}/ 를 그대로 둔다. Enter 를 누르면 종료...")
         return 0 if stop_reason == "시간 종료" and not summary["deadlocks"] else 1
     finally:
+        if mlog:
+            mlog_summary = mlog.stop()
+            print(f"mqtt_logger: {mlog_summary['messages']}건 -> {mlog.path}", flush=True)
+        m = meta.finish(run_status, stop_reason=summary.get("stop_reason"),
+                        mqtt_log=mlog.summary() if mlog else None)
+        commits = ", ".join(f"{k} {v['describe']}" for k, v in m["commits"].items())
+        print(f"meta.json: {m['status']} cpu_max {m['cpu_max']}% ({m['cpu_source']}), 커밋 {commits}", flush=True)
         for p in reversed(procs):
             p.terminate()
         for p in procs:
@@ -863,6 +892,10 @@ def main():
                    help="--oneway-doors 때 하차 구역 진입 문 선택: door2(고정) | random | rule(예약 수 규칙) | model:파일.joblib")
     r.add_argument("--separate", action="store_true",
                    help="--auto-reset 때 로봇끼리 충돌(hit robot)이면 RESET 전에 상대 반대쪽 FREE 자리로 순간이동 (작업자 개입 흉내, 횟수 기록)")
+    r.add_argument("--no-mqtt-log", dest="mqtt_log", action="store_false",
+                   help="fms/v1/# 원시 기록(mqtt.jsonl.gz, AIS-01)을 끈다")
+    r.add_argument("--mqtt-exclude", nargs="*", default=[],
+                   help="원시 기록에서 뺄 토픽 마지막 단계 (예: physics -- 20 Hz 디버그 토픽)")
     r.add_argument("--viewer", action="store_true")
     r.add_argument("--keep", action="store_true")
     s = sub.add_parser("setup")

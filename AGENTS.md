@@ -14,7 +14,7 @@ AMR(자율주행 로봇) 시뮬레이터 모노레포. 세 부분이 MQTT+JSON �
 | `build/` | 빌드 산출물 (gitignore): `bin/` 실행파일, `obj/` 오브젝트 |
 | `viewer/` | 라이브 플릿 뷰어 (Python/PySide6). 관측자. 유일한 발행은 `b` 모드 월드 장애물 배치/삭제 (`sim/v1/world/obstacles/{id}`, retained) |
 | `broker/` | 개발용 mosquitto 설정 (`mosquitto.conf`: `127.0.0.1:1883`, 익명 허용, persistence 끔) |
-| `experiments/` | FMS 연동 실험(AI 학습 데이터 수집). `sites/*.json` 현장 스펙, `provision.py` FMS 등록, `smoke_synth3.py` 확인 실행, `stress_learn_vendor.py` learn_vendor 연속 운전, `analyze_congestion.py`/`door_policy.py`/`route_counterfactual.py` AI 검증 (결과 `learn_vendor_ai_feasibility.md`, `--map cleanroom2` 20 대 실험 포함). `experiments/README.md` |
+| `experiments/` | FMS 연동 실험(AI 학습 데이터 수집). `sites/*.json` 현장 스펙, `provision.py` FMS 등록, `smoke_synth3.py` 확인 실행, `stress_learn_vendor.py` learn_vendor 연속 운전, `mqtt_logger.py`(AIS-01 `fms/v1/#` 원시 기록)·`run_meta.py`(AIS-02 meta.json: 커밋 해시·CPU 최대) 실행 단위 기록, `analyze_congestion.py`/`door_policy.py`/`route_counterfactual.py` AI 검증 (결과 `learn_vendor_ai_feasibility.md`, `--map cleanroom2` 20 대 실험 포함). `experiments/README.md` |
 
 FMS(`fms_server`)는 형제 폴더 `../AMR-fms` 별도 리포(private)에 있고 같은 프로토콜로 붙는다. FMS 가 없으면 `build/bin/send_order` 가 그 역할을 대신한다. `maps/` 는 클라이언트와 뷰어가 같이 쓰며, `viewer/maps` 사본은 없다.
 
