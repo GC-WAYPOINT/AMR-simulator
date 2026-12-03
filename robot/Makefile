@@ -33,7 +33,8 @@ LDFLAGS := -L $(BREW)/opt/mosquitto/lib -L $(BREW)/opt/cjson/lib -lmosquitto -lc
 CORE_SRC := src/schemas.cpp src/map_model.cpp src/kinematics.cpp src/localizer.cpp \
             src/dynamic_obstacles.cpp src/planner.cpp src/executor.cpp src/comm.cpp \
             src/map_sync.cpp src/path_refine.cpp src/physics_world.cpp src/recorder.cpp \
-            src/scan_matcher.cpp src/chargers.cpp src/local_planner.cpp src/obstacle_memory.cpp
+            src/scan_matcher.cpp src/chargers.cpp src/local_planner.cpp src/obstacle_memory.cpp \
+            src/faults.cpp
 CORE_OBJ := $(addprefix $(OBJ)/,$(CORE_SRC:.cpp=.o))
 GUI_OBJ := $(OBJ)/src/gui.o
 MAIN_OBJ := $(OBJ)/src/main.o
@@ -42,7 +43,8 @@ TOOL_BINS := $(BIN)/send_order $(BIN)/place_obstacle $(BIN)/obstacle_zone $(BIN)
 
 # 단위 테스트 (tests/unit/*.cpp, 프레임워크 없음). MQTT 브로커 없이 돈다. 파일을 추가하면 여기에 넣는다.
 UNIT_SRC := tests/unit/main.cpp tests/unit/test_schemas.cpp tests/unit/test_map_planner.cpp \
-            tests/unit/test_obstacles.cpp tests/unit/test_localizer.cpp tests/unit/test_battery.cpp
+            tests/unit/test_obstacles.cpp tests/unit/test_localizer.cpp tests/unit/test_battery.cpp \
+            tests/unit/test_faults.cpp
 UNIT_OBJ := $(addprefix $(OBJ)/,$(UNIT_SRC:.cpp=.o))
 
 .SECONDARY:

@@ -218,7 +218,11 @@ void usage() {
         "         --param undock_distance=0.6 --param min_charge=80 / --action STRAIGHT --param distance=-1.0)\n"
         "        send_order ROBOT_ID --script FILE [--order-id ID] [--dry-run]   (텍스트 스크립트를 Order 하나로 묶어 발행.\n"
         "         MOVE x y [theta] / PICK|DROP|CHARGE|WAIT [초] / STRAIGHT|DOCK|PARK key=value / GOTO 줄번호 횟수 / START / END, 주석 // #)\n"
-        "        send_order ROBOT_ID --instant CANCEL_ORDER|PAUSE|RESUME|RESET_ERROR|INJECT_FAULT [--fault NAME]\n"
+        "        send_order ROBOT_ID --instant CANCEL_ORDER|PAUSE|RESUME|RESET_ERROR|EMERGENCY_STOP|RELEASE_ESTOP|INJECT_FAULT|CLEAR_FAULT\n"
+        "          [--fault NAME] [--param KEY=VALUE ...]\n"
+        "        (점진 장애: --instant INJECT_FAULT --fault SPEED_DEGRADE|BATTERY_DRAIN|POSE_NOISE|STALL\n"
+        "         --param factor=0.6 --param ramp_sec=30 --param duration_sec=120, POSE_NOISE 는 sigma, STALL 은 prob·stall_sec.\n"
+        "         그 밖의 --fault 이름은 즉시 FATAL. 해제: --instant CLEAR_FAULT [--fault NAME])\n"
         "        send_order ROBOT_ID --instant INIT_POSITION --param x=X --param y=Y [--param theta=RAD]  (위치 힌트)\n";
 }
 
@@ -272,6 +276,7 @@ int main(int argc, char** argv) {
         a.action_id = "IA-" + std::to_string((long long)(now_epoch() * 1000));
         a.action_type = instant_action_type_from(instant_text);
         if (a.action_type == InstantActionType::INJECT_FAULT) a.params["fault"] = fault;
+        if (a.action_type == InstantActionType::CLEAR_FAULT && fault != "UNKNOWN_FAULT") a.params["fault"] = fault;
         for (auto& [k, v] : params) a.params[k] = v;  // --param KEY=VALUE (예: INIT_POSITION 의 x, y, theta)
         pub.publish(topic_instant(robot_id), a.to_json_string());
         std::cout << "published -> " << topic_instant(robot_id) << "  " << instant_text << "\n";

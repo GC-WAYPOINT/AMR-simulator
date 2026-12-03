@@ -189,6 +189,7 @@ void OrderExecutor::set_map(const MapModel* new_map, std::string map_uid, std::s
     obstacle_memory.clear();  // 맵이 바뀌면 좌표계가 다르다
     nav_changed();
     chargers_ = new_map ? load_chargers(new_map->base_dir) : std::vector<Charger>{};
+    std::erase_if(errors_, [](const ErrorInfo& e) { return e.error_type == "MAP_SYNC_FAILED"; });
     if (other_map && require_localization) set_unlocalized("map changed");
     current_map_uid_ = std::move(map_uid);
     current_map_version_ = std::move(map_version);
@@ -232,9 +233,10 @@ bool OrderExecutor::accept_order(const Order& order) {
         if (charge_hold())
             log::warning("[%s] docked: battery %.1f%% < min_charge %.1f%% -- not accepting jobs yet", robot_id.c_str(),
                          battery.charge, docked_->min_charge);
-        log::warning("[%s] rejecting order %s: state=%s mode=%s paused=%d active=%s localization=%s", robot_id.c_str(),
-                     order.order_id.c_str(), to_string(state()).c_str(), to_string(mode_).c_str(),
-                     paused_, order_id_.c_str(), to_string(localization_).c_str());
+        char why[256];
+        std::snprintf(why, sizeof why, "state=%s mode=%s paused=%d active=%s localization=%s", to_string(state()).c_str(),
+                      to_string(mode_).c_str(), (int)paused_, order_id_.c_str(), to_string(localization_).c_str());
+        reject_order(order, why);
         return false;
     }
 
@@ -244,12 +246,15 @@ bool OrderExecutor::accept_order(const Order& order) {
             return n.action && n.action->action_type == ActionType::DOCK;
         });
         if (!to_charger) {
-            log::warning("[%s] rejecting order %s: battery %.1f%% < %.1f%% -- only DOCK orders accepted",
-                         robot_id.c_str(), order.order_id.c_str(), battery.charge, battery_critical);
+            char why[128];
+            std::snprintf(why, sizeof why, "battery %.1f%% < %.1f%% -- only DOCK orders accepted", battery.charge,
+                          battery_critical);
+            reject_order(order, why);
             return false;
         }
     }
 
+    std::erase_if(errors_, [](const ErrorInfo& e) { return e.error_type == "ORDER_REJECTED"; });
     order_id_ = order.order_id;
     order_update_id_ = order.order_update_id;
     nodes_ = order.nodes;
@@ -325,11 +330,42 @@ void OrderExecutor::handle_instant(const InstantAction& action) {
         }
         case InstantActionType::INJECT_FAULT: {
             std::string fault = action.get_string("fault", "UNKNOWN_FAULT");
+            if (auto type = gradual_fault_from(fault)) {
+                // 점진 장애 (SIM-10): 상태·errors[] 는 그대로 두고 속도·소모·위치·정체를 서서히 바꾼다
+                try {
+                    GradualFault f = make_gradual_fault(*type, action.params);
+                    log::warning("[%s] FAULT_INJECTED %s factor=%.2f sigma=%.2f prob=%.2f ramp=%.1fs duration=%.1fs (t=%.2f)",
+                                 robot_id.c_str(), fault.c_str(), f.factor, f.sigma, f.prob, f.ramp_sec, f.duration_sec,
+                                 sim_time_);
+                    faults.inject(f);
+                } catch (const std::invalid_argument& e) {
+                    log::warning("[%s] INJECT_FAULT %s ignored: %s", robot_id.c_str(), fault.c_str(), e.what());
+                }
+                break;
+            }
             log::warning("[%s] fault injected: %s (order %s aborted)", robot_id.c_str(), fault.c_str(), order_id_.c_str());
             ErrorInfo e; e.error_type = fault; e.level = ErrorLevel::FATAL; e.description = "injected fault";
             raise_fatal(e);
             break;
         }
+        case InstantActionType::CLEAR_FAULT: {
+            const std::string fault = action.get_string("fault", "");
+            auto cleared = faults.clear(fault);
+            for (auto& name : cleared) log::info("[%s] FAULT_CLEARED %s (t=%.2f)", robot_id.c_str(), name.c_str(), sim_time_);
+            if (cleared.empty()) log::info("[%s] CLEAR_FAULT: no active fault%s%s", robot_id.c_str(), fault.empty() ? "" : " ", fault.c_str());
+            if (!faults.pose_sigma()) pose_noise_x_ = pose_noise_y_ = 0.0;
+            break;
+        }
+        case InstantActionType::EMERGENCY_STOP:
+            // 원격 비상정지 (SIM-09): 제어판 E-STOP 과 같은 래치. 오더·예약은 지우지 않는다
+            log::warning("[%s] remote EMERGENCY_STOP (%s)", robot_id.c_str(), action.get_string("reason", "").c_str());
+            set_estop(true);
+            break;
+        case InstantActionType::RELEASE_ESTOP:
+            // 해제하면 set_estop(false) -> resume_motion 이 현재 위치에서 다시 계획해 남은 노드를 이어 간다
+            log::info("[%s] remote RELEASE_ESTOP (%s)", robot_id.c_str(), action.get_string("reason", "").c_str());
+            set_estop(false);
+            break;
         case InstantActionType::INJECT_OBSTACLE: {
             std::string oid = action.has("obstacle_id") ? action.get_string("obstacle_id", "") : action.action_id;
             double x = action.get_double("x", 0.0), y = action.get_double("y", 0.0);
@@ -445,6 +481,7 @@ void OrderExecutor::record_sample(double dt) {
     row.charging = battery.charging;
     row.detected_obstacles = (int)last_detected_.size();
     if (!errors_.empty()) row.error = errors_.front().error_type;
+    row.fault = faults.label();
     recorder->write(row);
 }
 
@@ -454,6 +491,10 @@ void OrderExecutor::tick_logic(double dt) {
     // 감속 구역(annotations.json type=slow) 안에서는 그 구역의 speed_limit 을 넘지 않는다.
     if (map) kinematics.speed_cap = std::min(kinematics.speed_cap, map->speed_limit_at(kinematics.x, kinematics.y));
     tick_localization(dt);
+    tick_faults(dt);
+    // 점진 장애 SPEED_DEGRADE: 최고 속도를 배율만큼 낮춘다 (정상이면 1)
+    if (faults.speed_factor() < 1.0)
+        kinematics.speed_cap = std::min(kinematics.speed_cap, kinematics.max_velocity * faults.speed_factor());
     check_battery();
     obstacle_field.tick(dt);
     // 장애물이 움직여서(또는 새로 놓여서) 몸체와 겹쳤는가. 달리는 중이면 충돌, 서 있었으면 로봇 잘못이 아니라 넘어간다.
@@ -509,6 +550,12 @@ void OrderExecutor::tick_logic(double dt) {
             battery.step(dt, 0.0);
             return;
         }
+    }
+    if (faults.stalled()) {  // 점진 장애 STALL: 이유 없이 선다 (상태는 MOVING 으로 둔다 — 정답을 보고하지 않는다)
+        auto kin_state = kinematics.hold(dt);
+        battery.step(dt, kin_state.velocity);
+        set_busy(BusySubState::MOVING);
+        return;
     }
     if (handle_obstacles(dt, known)) return;
 
@@ -705,6 +752,38 @@ void OrderExecutor::raise_fatal(ErrorInfo error) {
     set_base(RobotState::ERROR);
 }
 
+void OrderExecutor::tick_faults(double dt) {
+    const bool moving = base_state_ == RobotState::BUSY && sub_state_ == BusySubState::MOVING;
+    for (auto& name : faults.tick(dt, moving, fault_rng))
+        log::info("[%s] FAULT_CLEARED %s (duration over, t=%.2f)", robot_id.c_str(), name.c_str(), sim_time_);
+    battery.fault_factor = faults.drain_factor();
+    const double sigma = faults.pose_sigma();
+    if (sigma > 0) {
+        std::normal_distribution<double> n(0.0, sigma);
+        pose_noise_x_ = n(fault_rng);
+        pose_noise_y_ = n(fault_rng);
+    } else {
+        pose_noise_x_ = pose_noise_y_ = 0.0;
+    }
+}
+
+void OrderExecutor::set_warning(const char* type, const std::string& desc) {
+    std::erase_if(errors_, [&](const ErrorInfo& e) { return e.error_type == type; });
+    errors_.push_back(ErrorInfo{type, ErrorLevel::WARNING, desc});
+}
+
+void OrderExecutor::reject_order(const Order& order, const std::string& why) {
+    log::warning("[%s] ORDER_REJECTED %s update=%d: %s", robot_id.c_str(), order.order_id.c_str(), order.order_update_id,
+                 why.c_str());
+    set_warning("ORDER_REJECTED", "order " + order.order_id + " update " + std::to_string(order.order_update_id) + ": " + why);
+}
+
+void OrderExecutor::report_map_sync_failed(const std::string& map_uid, const std::string& map_version, const std::string& why) {
+    log::warning("[%s] MAP_SYNC_FAILED map_id=%s version=%s: %s", robot_id.c_str(), map_uid.c_str(), map_version.c_str(),
+                 why.c_str());
+    set_warning("MAP_SYNC_FAILED", "map " + map_uid + " version " + map_version + ": " + why);
+}
+
 bool OrderExecutor::has_error(const char* type) const {
     return std::any_of(errors_.begin(), errors_.end(), [&](const ErrorInfo& e) { return e.error_type == type; });
 }
@@ -728,9 +807,9 @@ void OrderExecutor::check_battery() {
     }
     if (battery.charging) return;
     if (c <= 0.0) {
-        if (!has_error("BATTERY_EMPTY")) {
-            log::error("[%s] BATTERY_EMPTY: cannot drive (order %s aborted)", robot_id.c_str(), order_id_.c_str());
-            raise_fatal(ErrorInfo{"BATTERY_EMPTY", ErrorLevel::FATAL, "battery empty: cannot drive"});
+        if (!has_error("BATTERY_DEPLETED")) {
+            log::error("[%s] BATTERY_DEPLETED: cannot drive (order %s aborted)", robot_id.c_str(), order_id_.c_str());
+            raise_fatal(ErrorInfo{"BATTERY_DEPLETED", ErrorLevel::FATAL, "battery depleted (0%): cannot drive"});
         }
         return;
     }
@@ -1309,7 +1388,8 @@ State OrderExecutor::build_state(long long header_id, double timestamp) const {
     s.mode = mode_;
     s.paused = paused_;
     s.pause_source = pause_source_;
-    s.pose = Pose{std::round(k.x * 10000) / 10000, std::round(k.y * 10000) / 10000,
+    // POSE_NOISE 는 보고 위치에만 더한다 (주행 제어는 원래 추정으로 돈다)
+    s.pose = Pose{std::round((k.x + pose_noise_x_) * 10000) / 10000, std::round((k.y + pose_noise_y_) * 10000) / 10000,
                   std::round(k.theta * 10000) / 10000};
     s.velocity = std::round(k.velocity * 10000) / 10000;
     s.width = robot_width;

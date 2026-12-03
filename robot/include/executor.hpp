@@ -13,6 +13,7 @@
 #include "battery.hpp"
 #include "chargers.hpp"
 #include "dynamic_obstacles.hpp"
+#include "faults.hpp"
 #include "kinematics.hpp"
 #include "map_model.hpp"
 #include "path_refine.hpp"
@@ -54,10 +55,12 @@ public:
     // false(기본): 시작/맵 교체/순간이동 뒤에도 위치를 안다고 본다. true: UNLOCALIZED 가 되어 힌트가 있어야 주행
     bool require_localization = false;
     // 배터리 임계값 (%). low 아래면 WARNING LOW_BATTERY, critical 아래로 내려가는 순간 FATAL BATTERY_CRITICAL
-    // (오더를 버린다), 0 이면 FATAL BATTERY_EMPTY + 구동 불가. critical 아래에서는 DOCK 오더만 받는다
+    // (오더를 버린다), 0 이면 FATAL BATTERY_DEPLETED + 구동 불가. critical 아래에서는 DOCK 오더만 받는다
     double battery_low = 20.0;
     double battery_critical = 5.0;
     std::mt19937 lidar_rng{1};  // main 이 --seed/로봇 id 로 다시 시드한다
+    FaultInjector faults;       // 점진 장애 (SIM-10, faults.hpp)
+    std::mt19937 fault_rng{2};  // 점진 장애 STALL·POSE_NOISE 난수. main 이 --seed/로봇 id 로 다시 시드한다
 
     OrderExecutor(std::string robot_id_, double start_x, double start_y, double start_theta,
                   double max_velocity, double max_acceleration, BatterySim battery_,
@@ -86,6 +89,8 @@ public:
     bool accept_order(const Order& order);
     void handle_instant(const InstantAction& action);
     void raise_fatal(ErrorInfo error);
+    // 맵 동기화 실패 (MapSync 워커가 SET_MAP 다운로드·압축 해제에 실패). WARNING MAP_SYNC_FAILED 로 보고하고 새 맵을 받으면 지운다
+    void report_map_sync_failed(const std::string& map_uid, const std::string& map_version, const std::string& why);
     // 강제 로컬라이징: 로봇(참 자세)을 그 자세로 옮기고 바로 LOCALIZED (디버그/시뮬 전용, 오더를 버린다)
     bool force_relocalize(double x, double y, double theta = 0.0);
     // 시뮬 전용 순간이동 (엘리베이터가 옮겨 준 것): 참 자세만 옮기고 UNLOCALIZED 로 만든다. 힌트가 있어야 다시 주행한다
@@ -203,6 +208,10 @@ private:
     double prev_charge_ = -1.0;       // 배터리 임계값 하향 통과 감지용 (음수 = 아직 모름)
     void check_battery();
     bool has_error(const char* type) const;
+    void set_warning(const char* type, const std::string& desc);  // 같은 종류는 하나만 (설명 교체)
+    void reject_order(const Order& order, const std::string& why);  // WARNING ORDER_REJECTED
+    void tick_faults(double dt);
+    double pose_noise_x_ = 0.0, pose_noise_y_ = 0.0;  // POSE_NOISE: State.pose 에만 더하는 잡음
     void fail_action(const char* error_type, const std::string& desc);
 
     double sim_time_ = 0.0;  // 시작 후 누적 tick 시간 (기록용)

@@ -23,6 +23,7 @@ struct RecordRow {
     bool charging = false;
     int detected_obstacles = 0;
     std::string error;               // 첫 오류 종류 (없으면 빈 문자열)
+    std::string fault;               // 진행 중인 점진 장애 (SPEED_DEGRADE+STALL 등, AI-3 라벨 확인용. 없으면 빈 문자열)
 };
 
 class Recorder {

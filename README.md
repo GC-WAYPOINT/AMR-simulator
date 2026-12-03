@@ -82,7 +82,7 @@ localhost:1883). `scripts/launch.sh`는 리포 루트 `maps/`에서 맵을 찾�
   제어판(`--gui`)에는 **Pose Hint**(같은 동작)와 **Force Localize**(디버그: 그 자리로 옮기고 바로 LOCALIZED)가 있다.
   `State.localization` = `UNLOCALIZED | LOCALIZING | LOCALIZED`, `localization_score` 는 가상 라이다 스캔 매칭 점수 (0.8 미만이면 `LOCALIZATION_FAILED` 경고). 뷰어는 위치를 모르는 로봇을 흐린 빨간 점선으로 그린다.
 - 충전기: 맵 폴더의 `chargers.json` (예: `maps/empty_hall1/chargers.json`). 이 파일이 있는 맵에서만 DOCK 이 충전기 위치·진입 방향·자세를 검사하고 어긋나면 `DOCK_FAILED`.
-- 배터리: `--battery-low`(기본 20, 경고), `--battery-critical`(기본 5, 이후 DOCK 오더만 받음).
+- 배터리: `--battery-low`(기본 20, 경고), `--battery-critical`(기본 5, 이후 DOCK 오더만 받음), 0% 는 FATAL `BATTERY_DEPLETED`(구동 불가).
 - 배터리 소모: 소모율(%/s) = `efficiency × (정지 + (1 + 적재 비율 × 적재물 수) × (주행 × |v|/vmax + 가감속 × |a|/amax))`.
   `--battery-idle-drain 0.01 --battery-move-drain 0.05 --battery-accel-drain 0 --battery-load-factor 0 --battery-variation 0` 이 기본값이고 예전 공식과 같다.
   `--battery-variation S` 는 로봇마다 소모 배율을 평균 1, 표준편차 S 로 하나 뽑는다 (`--seed` 와 로봇 ID 로 고정, 0.7~1.3). 적재물은 `payload_id` 가 있는 PICK 부터 센다.
@@ -302,6 +302,7 @@ GT 와 벌어진 만큼이 누적 오차다 (패널 `error`). 보정 알고리�
 | `slip_l slip_r` | 바퀴별 종방향 슬립률 (0 = 구름, ±1 이상 = 헛돎) |
 | `wall_force`, `ghost` | 몸체-벽 최대 접촉력(N), 벽 안 시작 여부 |
 | `battery`, `charging`, `detected_obstacles`, `error` | 배터리, 감지 장애물 수, 첫 오류 종류 |
+| `fault` | 진행 중인 점진 장애 (`SPEED_DEGRADE+STALL` 등, 없으면 빈칸). AI-3 라벨 확인용 |
 
 물리가 아닌 것: 동적 장애물과 다른 로봇은 물리 엔진 객체가 아니다 (밀거나 밀리지 않고 센서 반경으로만 인식). 대신 몸체가 겹치면
 기하 판정으로 `COLLISION` 을 올린다 (위 "로봇 간 인식 / 월드 장애물 / 장애물 충돌"). 라이다/IMU 센서는 없다.
@@ -462,6 +463,35 @@ build/bin/robot_client --id AMR-001 --map maps/factory_angled/fms_map.json --x 9
 - 원본 SLAM 맵에서 벽 틈으로 넓게 퍼진 부채꼴 FREE 는 통로와 이어져 있고 폭도 넓어서
   안 지워진다 (생성 맵에는 조각 추출 단계에서 걸러져 거의 없다)
 
+### 원격 비상정지 / 장애 주입 / 오류 보고 (SIM-09·10·19)
+
+- 원격 비상정지: instant `EMERGENCY_STOP`(params `reason` 선택)은 제어판 E-STOP 과 같은 래치다. 바로 서고 `EMERGENCY` 를 보고하며
+  오더는 유지한다. `RELEASE_ESTOP` 으로 풀면 현재 위치에서 다시 계획해 남은 노드를 이어 간다.
+  ```bash
+  build/bin/send_order AMR-001 --instant EMERGENCY_STOP --param reason=작업자진입
+  build/bin/send_order AMR-001 --instant RELEASE_ESTOP
+  ```
+- 점진 장애 (AI-3 학습·평가용, 설계서 표 3.7): `INJECT_FAULT` 의 `fault` 가 아래 이름이면 상태와 `errors[]` 를 바꾸지 않고 서서히 나빠진다.
+  공통 params `ramp_sec`(0 = 바로 최대), `duration_sec`(0 = `CLEAR_FAULT` 까지). 같은 유형을 다시 넣으면 바꾸고, 다른 유형은 겹쳐 걸린다.
+
+  | fault | params (기본값) | 동작 |
+  |---|---|---|
+  | `SPEED_DEGRADE` | `factor` (0.6, 0~1] | 최고 속도 × factor |
+  | `BATTERY_DRAIN` | `factor` (3, 1~20) | 배터리 소모율 × factor |
+  | `POSE_NOISE` | `sigma` (0.3 m) | `State.pose` 에만 가우시안 잡음 (주행 제어·참 자세는 그대로) |
+  | `STALL` | `prob` (0.1 /s), `stall_sec` (2) | 움직이는 중 초당 prob 확률로 stall_sec 동안 섬 (MOVING 그대로) |
+
+  ```bash
+  build/bin/send_order AMR-001 --instant INJECT_FAULT --fault SPEED_DEGRADE --param factor=0.6 --param ramp_sec=30 --param duration_sec=120
+  build/bin/send_order AMR-001 --instant CLEAR_FAULT [--fault SPEED_DEGRADE]   # 없으면 전부
+  ```
+  그 밖의 `fault` 이름은 예전처럼 그 이름의 FATAL 오류로 즉시 `ERROR`(오더 폐기)다. 주입·해제는 로그 `FAULT_INJECTED`/`FAULT_CLEARED` 와
+  기록 파일(`--record`)의 `fault` 열에 남는다. 난수는 `--seed` + 로봇 ID 로 고정된다.
+- `errors[]` 보고 (설계서 8.4): `NO_PATH`·`COLLISION`·주입 문자열(FATAL), `LOW_BATTERY`(WARNING), `BATTERY_CRITICAL`·`BATTERY_DEPLETED`(FATAL),
+  `DOCK_FAILED`·`CHARGE_FAILED`·`TRAFFIC_BLOCKED`(FATAL), `LOCALIZATION_FAILED`(WARNING), 그리고
+  `ORDER_REJECTED`(WARNING, 상태 부적합·배터리 위험으로 오더 거절. 다음 오더를 받으면 지움),
+  `MAP_SYNC_FAILED`(WARNING, SET_MAP 다운로드·압축 해제 실패. 새 맵으로 바뀌면 지움). WARNING 은 작업 수락을 막지 않는다.
+
 ## 맵 동기화 (SET_MAP 다운로더)
 
 FMS 에 로봇이 등록돼 있으면, 접속 후 FMS 가 `fms/v1/{id}/instant` 로 `SET_MAP`
@@ -477,7 +507,7 @@ UUID 다. 로봇은:
    버전과 같은 로봇에게만 job 을 준다
 
 다운로드는 백그라운드 스레드에서 돈다 — tick 루프(주행/상태보고)를 막지 않고,
-실패해도 로봇은 기존 맵으로 계속 돈다. `--gui` 의 **Map Sync** 패널에서 상태
+실패해도 로봇은 기존 맵으로 계속 돌고 `errors[]` 에 WARNING `MAP_SYNC_FAILED` 를 보고한다. `--gui` 의 **Map Sync** 패널에서 상태
 (NONE/SYNCING/SYNCED/FAILED)·map_uid·version·에러를 보고 **Re-sync** 로 재시도.
 `curl`/`unzip` 은 fork+exec (shell 안 거침). `map_cache/` 는 gitignore.
 

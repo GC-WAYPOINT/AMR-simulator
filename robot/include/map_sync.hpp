@@ -53,6 +53,14 @@ public:
     };
     std::optional<Ready> take_ready();
 
+    // 워커가 실패했으면 한 번 회수한다 (tick 루프 스레드). executor 가 WARNING MAP_SYNC_FAILED 로 보고한다 (SIM-19)
+    struct Failure {
+        std::string map_uid;
+        std::string map_version;
+        std::string error;
+    };
+    std::optional<Failure> take_failure();
+
     // GUI 표시용 스냅샷 (GUI 스레드).
     struct Status {
         MapSyncState state = MapSyncState::NONE;
@@ -85,6 +93,7 @@ private:
     std::string status_uid_, status_version_, error_;
 
     std::optional<Ready> ready_;   // 워커 -> tick 루프 인수인계
+    std::optional<Failure> failure_;  // 워커 -> tick 루프 실패 알림
 
     void worker_loop();
     void run_job(const Job& job);          // mutex 안 잡은 상태로 실행

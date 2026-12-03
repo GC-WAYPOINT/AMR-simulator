@@ -6,3 +6,4 @@ PySide6>=6.7        # map_gen_gui / map_editor / launcher / viewer
 pydantic>=2.6       # viewer (common/schemas.py, map_model.py)
 paho-mqtt>=2.1      # viewer (MQTT 구독)
 matplotlib>=3.8     # viewer (fleet_monitor 가 map_viewer 를 import 한다)
+psutil>=6.0         # experiments/run_meta.py (실행 중 CPU 최대 사용률, AIS-02. 없으면 근사값)
