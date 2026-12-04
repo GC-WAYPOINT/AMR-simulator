@@ -1,0 +1,10 @@
+.git
+.github
+.venv
+viewer/.venv
+build
+logs
+.run
+robot/third_party
+__pycache__
+*.pyc
