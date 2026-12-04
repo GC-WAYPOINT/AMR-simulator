@@ -7,7 +7,7 @@
 |---|---|
 | `sites/synth3.json` | synth3 현장 스펙: 점유 존 3개(gate 별 대기·출구 node), 작업 지점 W/E-01~05, 주차 P-W/E1~3, 충전기 C-W/C-E, 로봇 시작 자리 |
 | `provision.py` | 스펙을 FMS REST 로 등록 (현장 → 맵 업로드·활성화 → 존 → 충전기 → 목적지 → 로봇). `--no-zones` = 조건 ① |
-| `smoke_synth3.py` | 격리 브로커·FMS(빈 포트, 임시 데이터 폴더) + 로봇 2대로 주 통로 양방향 동시 주문 1회. 종료 코드 0 = 통과 |
+| `smoke_synth3.py` | 격리 브로커·FMS(빈 포트, 임시 데이터 폴더) + 로봇 2대로 주 통로 양방향 동시 주문 1회. `--record-run`으로 AI 데이터셋 입력도 저장. 종료 코드 0 = 통과 |
 | `smoke_estop.py` | FR-U-13 확인: 같은 격리 환경 + 로봇 1대. 주행 중 FMS API-065 로 비상정지 → 정지·오더·작업 유지 → 해제 → 이어서 주행해 작업 success, 무응답 알림 없음 (12개 검사) |
 | `stress_learn_vendor.py` | 학습용벤더(learn_vendor) cleanroom 연속 운전 시험 (로봇 N대, 상차 → 하차, 하차 칸 배정기) + 실제 FMS 에 배치 반영(`setup`). 아래 절 |
 | `mqtt_logger.py` | AIS-01: `fms/v1/#` 원시 메시지를 받은 시각과 함께 `{run}/mqtt.jsonl.gz` 로 기록 (한 줄 `{ts_recv, topic, payload}`, 설계서 표 3.5). 단독 실행 또는 `MqttLogger` 클래스. 아래 절 |
@@ -24,6 +24,7 @@
 .venv/bin/python experiments/smoke_synth3.py --viewer            # 점유 존 관제: 한 대가 대기 node 에서 기다렸다 진입
 .venv/bin/python experiments/smoke_synth3.py --viewer --no-zones # 조건 ①: 로봇끼리 서로 피한다
 .venv/bin/python experiments/smoke_estop.py --viewer             # 비상정지·해제 후 이어서 완료 (FR-U-13)
+.venv/bin/python experiments/smoke_synth3.py --seed 101 --record-run logs/ai-runs/seed-101
 .venv/bin/python experiments/provision.py experiments/sites/synth3.json --fms http://127.0.0.1:8765 --site exp --robots AMR-01,AMR-02
 ```
 
@@ -52,6 +53,10 @@ log.stop(); meta.finish("DONE", mqtt_log=log.summary())
 - CPU 는 시스템 전체 사용률을 1 초마다 잰다(psutil, `requirements.txt`). `cpu_max` = 5 초 이동 평균의 최댓값이라 순간 튐 하나로는 무효가 되지 않는다.
   psutil 이 없으면 Linux `/proc/stat`, 그것도 없으면 load average 근사(`cpu_source` 에 적힌다).
 - Cloud Storage 업로드(`raw/{run_id}/`)와 FMS 실행 기록(API-134·136)은 아직 없다.
+
+`--record-run`은 `meta.json`, `events.jsonl`, `state.jsonl`, `faults.jsonl`을 남긴다. 다른 seed로
+반복한 디렉터리들은 FMS의 `python -m ai.dataset --runs ...`에 바로 넘겨
+seed 단위 train/val 분리와 특징 추출을 검증할 수 있다.
 
 ## synth3 좌표 (world m, 맵 `maps/synth3`, 레이아웃 `tools/map_layouts/synth3.txt`)
 

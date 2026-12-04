@@ -2,10 +2,12 @@
 """synth3 현장 확인: 격리 브로커 + FMS + 로봇 2대로 주 통로 양방향 동시 주문 1회.
 
     .venv/bin/python experiments/smoke_synth3.py [--viewer] [--no-zones] [--keep]     # 리포 루트에서
+    .venv/bin/python experiments/smoke_synth3.py --record-run logs/ai-runs/seed-101 --seed 101
 
 - 브로커·FMS HTTP 는 빈 포트를 골라 쓰고 FMS 데이터는 임시 폴더에 둔다 (1883·8000 의 다른 세션과 섞이지 않는다).
 - FMS 는 형제 폴더 ../AMR-fms (AMR_FMS_DIR 로 변경) 의 .venv 로 띄운다.
-- 검사: 두 작업 성공, 점유 존 진입 허가 2회, 대기 node 도착 2회, 한쪽은 대기(queued_s > 0).
+- 검사: 두 작업 성공, 점유 존 진입 허가 2회, 실제 대기한 로봇의 대기 node 도착,
+  한쪽은 대기(queued_s > 0).
   --no-zones 면 존 없이(조건 ①) 같은 주문을 보내고 결과만 출력한다 (1 m 통로 정면 대치로 막히는 것이 정상).
 종료 코드 0 = 통과.
 """
@@ -31,6 +33,66 @@ FMS_DIR = Path(os.environ.get("AMR_FMS_DIR", REPO.parent / "AMR-fms"))
 SPEC = REPO / "experiments" / "sites" / "synth3.json"
 
 
+def state_row(view: dict, recv_ts: float) -> dict | None:
+    """``/robots`` 뷰를 AI 데이터셋의 State 한 행으로 바꾼다.
+
+    시뮬레이터가 보고한 header/timestamp를 그대로 보존한다. 속도 제한은
+    Factsheet의 최고 속도를, released_ahead는 아직 남은 released node 수를
+    사용한다. State가 아직 없는 로봇은 기록하지 않는다.
+    """
+    state = view.get("state")
+    if not isinstance(state, dict):
+        return None
+    pose = state.get("pose")
+    battery = state.get("battery")
+    if not isinstance(pose, dict) or not isinstance(battery, dict):
+        return None
+    node_states = state.get("node_states") or []
+    factsheet = view.get("factsheet") or {}
+    return {
+        "recv_ts": recv_ts,
+        "robot_id": state.get("robot_id") or view.get("robot_id"),
+        "header_id": state.get("header_id"),
+        "source_ts": state.get("timestamp"),
+        "x": pose.get("x"),
+        "y": pose.get("y"),
+        "theta": pose.get("theta"),
+        "v": state.get("velocity", 0.0),
+        "speed_limit": factsheet.get("max_speed", 1.0),
+        "state": state.get("state"),
+        "sub_state": state.get("sub_state"),
+        "battery": battery.get("charge"),
+        "charging": battery.get("charging", False),
+        "loc_score": state.get("localization_score", 0.0),
+        "released_ahead": sum(
+            1 for node in node_states
+            if isinstance(node, dict) and node.get("released") is True
+        ),
+        "map_id": state.get("map_id"),
+        "map_version": state.get("map_version"),
+        "order_id": state.get("order_id"),
+    }
+
+
+def write_run(directory: Path, *, meta: dict, events: list[dict], states: list[dict]) -> None:
+    """AI 데이터셋 입력 계약으로 격리 실행 결과를 저장한다."""
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / "meta.json").write_text(
+        json.dumps(meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8",
+    )
+    for filename, rows in (
+        ("events.jsonl", events),
+        ("state.jsonl", states),
+        # smoke 실행은 고장 주입을 하지 않는다. 파일 누락과
+        # "고장 0건"을 구분할 수 있게 빈 JSONL을 명시적으로 남긴다.
+        ("faults.jsonl", []),
+    ):
+        (directory / filename).write_text(
+            "".join(json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n" for row in rows),
+            encoding="utf-8",
+        )
+
+
 def free_port() -> int:
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
@@ -54,6 +116,8 @@ def main():
     ap.add_argument("--no-zones", action="store_true", help="점유 존 없이 (조건 ①)")
     ap.add_argument("--keep", action="store_true", help="끝난 뒤 Enter 를 누를 때까지 그대로 둔다")
     ap.add_argument("--timeout", type=float, default=300)
+    ap.add_argument("--seed", type=int, default=1, help="로봇 물리 난수 seed")
+    ap.add_argument("--record-run", type=Path, help="AI 데이터셋 계약으로 실행 기록을 저장할 디렉터리")
     a = ap.parse_args()
 
     tmp = Path(tempfile.mkdtemp(prefix="smoke_synth3_"))
@@ -87,7 +151,7 @@ def main():
         for rid, (x, y, t) in robots.items():
             spawn(rid, [str(REPO / "build/bin/robot_client"), "--id", rid, "--host", "127.0.0.1", "--port", str(mport),
                         "--x", str(x), "--y", str(y), "--theta", str(t), "--map-cache", str(tmp / f"cache-{rid}"),
-                        "--seed", "1"], REPO)
+                        "--seed", str(a.seed)], REPO)
         if a.viewer:
             spawn("viewer", [str(REPO / ".venv/bin/python"), "tools/fleet_monitor_qt.py", str(REPO / "maps/synth3/fms_map.json"),
                              "--host", "127.0.0.1", "--port", str(mport), "--fms", base], REPO / "viewer")
@@ -102,6 +166,17 @@ def main():
         else:
             print("로봇이 맵 버전을 보고하지 않음:", json.dumps(rs, ensure_ascii=False)[:800])
             return 1
+        started_at = time.time()
+        states = []
+        # job.assigned 이전 상태가 있어야 배터리 soc_now와 최근 방전률을
+        # 계산할 수 있다. 짧은 간격으로 두 번 받아 header 순서도 함께 검증한다.
+        for _ in range(2):
+            recv_ts = time.time()
+            for view in fms.get("/robots")["robots"]:
+                row = state_row(view, recv_ts)
+                if row is not None:
+                    states.append(row)
+            time.sleep(0.5)
         t0 = time.time()
         jobs = {}
         for rid, target in (("AMR-01", "E-03"), ("AMR-02", "W-03")):
@@ -113,6 +188,11 @@ def main():
         status = {}
         while time.time() < end:
             status = {rid: fms.get(f"/sites/exp/jobs/{jid}")["status"] for rid, jid in jobs.items()}
+            recv_ts = time.time()
+            for view in fms.get("/robots")["robots"]:
+                row = state_row(view, recv_ts)
+                if row is not None:
+                    states.append(row)
             if all(s in ("success", "failed", "canceled") for s in status.values()):
                 break
             time.sleep(1)
@@ -135,9 +215,38 @@ def main():
         if a.no_zones:
             ok = True
         else:
-            ok = (all(s == "success" for s in status.values()) and len(reserve) == 2 and len(at_wait) == 2
-                  and any((e["data"].get("queued_s") or 0) > 0.5 for e in reserve))
+            queued_robots = {
+                e["robot_id"] for e in reserve
+                if (e["data"].get("queued_s") or 0) > 0.5
+            }
+            waiting_robots = {e["robot_id"] for e in at_wait}
+            # 먼저 허가된 로봇은 대기 node 에 멈추기 전에 존으로 들어갈 수 있어
+            # traffic.at_wait 가 생기지 않는다. 실제로 기다린 로봇만 도착 이벤트가
+            # 있어야 한다.
+            ok = (all(s == "success" for s in status.values()) and len(reserve) == 2
+                  and bool(queued_robots) and queued_robots <= waiting_robots)
         print("통과" if ok else "실패", f"(로그: {logs})")
+        if a.record_run:
+            run_dir = a.record_run.resolve()
+            meta = {
+                "run_id": run_dir.name,
+                "started_at": started_at,
+                "warmup_s": 0,
+                "valid": ok,
+                "invalid_reason": None if ok else "smoke_failed",
+                "seed": a.seed,
+                "condition": "traffic_control" if not a.no_zones else "no_zones",
+                "traffic_control": not a.no_zones,
+                "site_id": "exp",
+                "map_id": info["map_id"],
+                "map_version": info["version"],
+                "robots": sorted(robots),
+                "jobs": jobs,
+                "elapsed_s": elapsed,
+                "status": status,
+            }
+            write_run(run_dir, meta=meta, events=ev, states=states)
+            print(f"  AI 실행 기록: {run_dir} (events={len(ev)}, states={len(states)})")
         if a.keep:
             input("Enter 를 누르면 종료합니다...")
     finally:
