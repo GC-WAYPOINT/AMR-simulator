@@ -1,0 +1,19 @@
+# EXT-08 미션 e2e: 로봇 10대 + 미션 요청 API(FR-U-08) + 초기 재고 + 재고 일치 확인. 실행:
+#   .venv/bin/python experiments/runner.py run --scenario experiments/scenarios/ext08-missions-r10.yaml --staging-idle 15 --viewer --strict
+# 현장 스펙 synth3_ops.json (기본): 스테이션 10 (대기 지점 있음), 보관 2·버퍼 1 씩 서·동. 공급·반환이 돌아가며 재고가 순환한다.
+name: data-ext08-missions-r10
+cond: DATA
+site_id: exp
+map_id: floor-1
+robots: 10
+duration_sec: 600
+warmup_sec: 60
+seeds: [901, 902, 903]
+traffic_control: ZONE
+inventory: synth3-a.csv
+missions:
+  arrival: poisson
+  rate_per_hour: 120
+  mix: {SUPPLY: 0.5, RETURN: 0.4, EXCHANGE: 0.1}
+  due_sec: [300, 900]
+robot: {speed_noise: 0.05}

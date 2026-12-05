@@ -95,8 +95,14 @@ def provision(fms_url: str, spec_path: Path, site: str, robots: list[str], *, zo
     for c in spec.get("chargers", []):
         r = fms.post(base + "/docking-stations", dict(c, base_version=version))
         version = r["version"]
+    later = {}
     for loc in spec.get("locations", []):
-        fms.post(f"/sites/{site}/locations", dict(loc, map_id=map_id))
+        extra = {k: loc[k] for k in ("wait_point", "max_inbound") if k in loc}   # FR-S-24: 다른 location 이 다 생긴 뒤 PUT
+        fms.post(f"/sites/{site}/locations", {k: v for k, v in loc.items() if k not in extra} | {"map_id": map_id})
+        if extra:
+            later[loc["name"]] = extra
+    for name, extra in later.items():
+        fms._send("PUT", f"/sites/{site}/locations/{name}", json.dumps(extra).encode(), "application/json")
     for rid in robots:
         fms.post(f"/sites/{site}/robots", {"robot_id": rid, "map_id": map_id})
     return {"site": site, "map_id": map_id, "version": version, "zones": zone_ids, "zone_names": zone_names,
