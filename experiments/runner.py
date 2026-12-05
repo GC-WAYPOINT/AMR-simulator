@@ -253,10 +253,24 @@ def _pct(values: list[float], q: float) -> float | None:
     return round(s[min(len(s) - 1, max(0, math.ceil(q * len(s)) - 1))], 2)
 
 
-def progress_gap(events: list[dict], start_ts: float, end_ts: float) -> float:
-    """작업 완료(job.success) 사이 가장 긴 공백(초). 시작~첫 완료, 마지막 완료~끝 포함. 교착 감지가 못 잡는 정체(gridlock) 지표."""
+def progress_gap(events: list[dict], start_ts: float, end_ts: float, jobs: list[dict] | None = None) -> float:
+    """작업 완료(job.success) 사이 가장 긴 공백(초). 시작~첫 완료, 마지막 완료~끝 포함. 교착 감지가 못 잡는 정체(gridlock) 지표.
+
+    jobs 를 주면 '남은 작업이 있는' 공백만 센다 — 일감이 없어 쉰 시간(재고 부족 등)은 멈춤이 아니다.
+    """
     marks = [start_ts] + sorted(e["ts"] for e in events if e.get("kind") == "job.success") + [end_ts]
-    return round(max(b - a for a, b in zip(marks, marks[1:])), 1)
+    spans = []
+    for a, b in zip(marks, marks[1:]):
+        if jobs is not None:
+            # 공백 시작 전에 생겨 공백 끝까지 안 끝난 작업이 있으면 그 작업을 기다린 시간이다
+            busy = [max(a, _iso_ts(j["created_at"]) or a) for j in jobs
+                    if (_iso_ts(j["created_at"]) or 0) < b
+                    and (j["status"] not in TERMINAL or (_iso_ts(j["updated_at"]) or 0) >= b)]
+            if not busy:
+                continue
+            a = min(busy)
+        spans.append(b - a)
+    return round(max(spans), 1) if spans else 0.0
 
 
 def summarize(jobs: list[dict], missions: list[dict], events: list[dict], *, duration: float, robots: int,
@@ -537,7 +551,8 @@ def run_seed(a, text: str, data: dict, base_dir: Path | None, seed: int) -> int:
         if use_api:
             summary["missions"] = len(missions)
         summary["inventory_checked"] = bool(data.get("inventory"))
-        summary["progress_gap_s"] = progress_gap(events, t0, min(end_ts, t0 + duration))
+        mine = [j for j in jobs if not j.get("system")]
+        summary["progress_gap_s"] = progress_gap(events, t0, min(end_ts, t0 + duration), mine)
         summary["checks"] = judge(summary, a.min_completion, a.max_gap)
         checks_ok = all(c["ok"] for c in summary["checks"])
         (out / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

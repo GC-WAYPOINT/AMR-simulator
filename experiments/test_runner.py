@@ -112,6 +112,13 @@ def test_records_and_summary():
     s["progress_gap_s"] = runner.progress_gap([{"kind": "job.success", "ts": 100}, {"kind": "job.success", "ts": 130}],
                                               0, 500)
     check("완료 공백 = 마지막 완료~끝 370초", s["progress_gap_s"] == 370.0, str(s["progress_gap_s"]))
+    iso = lambda t: f"2026-12-05T00:{int(t) // 60:02d}:{int(t) % 60:02d}Z"
+    base = runner._iso_ts(iso(0))
+    ev = [{"kind": "job.success", "ts": base + 100}, {"kind": "job.success", "ts": base + 130}]
+    idle = [{"created_at": iso(90), "updated_at": iso(130), "status": "success"}]
+    check("일감 없는 공백은 멈춤이 아니다", runner.progress_gap(ev, base, base + 500, idle) == 30.0)
+    stuck = idle + [{"created_at": iso(200), "updated_at": iso(210), "status": "working"}]
+    check("남은 작업이 있으면 그때부터 끝까지", runner.progress_gap(ev, base, base + 500, stuck) == 300.0)
     names = {c["name"]: c["ok"] for c in runner.judge(s, 0.8)}
     check("판정: 겹침·충돌·FATAL·교착·멈춤·완료율 실패", len(names) == 6 and not any(names.values()), str(names))
 
