@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import urllib.error
 import urllib.request
@@ -26,14 +27,18 @@ class ProvisionError(RuntimeError):
 
 
 class Fms:
-    def __init__(self, base: str, timeout: float = 30.0):
+    def __init__(self, base: str, timeout: float = 30.0, key: str | None = None):
+        """key: FMS 인증(FMS_AUTH=1)을 켰을 때 쓰는 API 키. 없으면 환경변수 FMS_API_KEY (없으면 인증 없이)."""
         self.base = base.rstrip("/") + "/api/v1"
         self.timeout = timeout
+        self.key = key if key is not None else os.environ.get("FMS_API_KEY", "")
 
     def _send(self, method: str, path: str, data: bytes | None, ctype: str | None):
         req = urllib.request.Request(self.base + path, data=data, method=method)
         if ctype:
             req.add_header("Content-Type", ctype)
+        if self.key:
+            req.add_header("Authorization", f"Bearer {self.key}")
         try:
             with urllib.request.urlopen(req, timeout=self.timeout) as r:
                 body = r.read()
