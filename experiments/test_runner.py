@@ -109,8 +109,11 @@ def test_records_and_summary():
     check("요약: 러너가 낸 작업만 센다", (s["missions"], s["jobs"], s["success"], s["failed"]) == (2, 3, 2, 1), str(s))
     check("요약: 처리량·완료 시간·납기", s["throughput_per_hour"] == 4.0 and s["job_time_mean_s"] == 45.0
           and s["deadline_miss_rate"] == 0.5, str(s))
+    s["progress_gap_s"] = runner.progress_gap([{"kind": "job.success", "ts": 100}, {"kind": "job.success", "ts": 130}],
+                                              0, 500)
+    check("완료 공백 = 마지막 완료~끝 370초", s["progress_gap_s"] == 370.0, str(s["progress_gap_s"]))
     names = {c["name"]: c["ok"] for c in runner.judge(s, 0.8)}
-    check("판정: 겹침·충돌·FATAL·교착·완료율 실패", not any(names.values()), str(names))
+    check("판정: 겹침·충돌·FATAL·교착·멈춤·완료율 실패", len(names) == 6 and not any(names.values()), str(names))
 
 
 def test_upload_targets():

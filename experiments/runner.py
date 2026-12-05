@@ -253,6 +253,12 @@ def _pct(values: list[float], q: float) -> float | None:
     return round(s[min(len(s) - 1, max(0, math.ceil(q * len(s)) - 1))], 2)
 
 
+def progress_gap(events: list[dict], start_ts: float, end_ts: float) -> float:
+    """작업 완료(job.success) 사이 가장 긴 공백(초). 시작~첫 완료, 마지막 완료~끝 포함. 교착 감지가 못 잡는 정체(gridlock) 지표."""
+    marks = [start_ts] + sorted(e["ts"] for e in events if e.get("kind") == "job.success") + [end_ts]
+    return round(max(b - a for a, b in zip(marks, marks[1:])), 1)
+
+
 def summarize(jobs: list[dict], missions: list[dict], events: list[dict], *, duration: float, robots: int,
               separation: float, separation_at, injected_fatal: int) -> dict:
     ours = {m["job_id"] for m in missions if m.get("job_id")}
@@ -284,6 +290,8 @@ def summarize(jobs: list[dict], missions: list[dict], events: list[dict], *, dur
         "deadline_miss_rate": (round(sum(1 for j in with_deadline if j.get("deadline_missed")) / len(with_deadline), 3)
                                if with_deadline else None),
         "deadlocks": kinds.get("traffic.deadlock", 0), "stalls": kinds.get("traffic.stall", 0),
+        "alerts_opened": {r: n for r, n in _count(e.get("data", {}).get("rule") for e in events
+                                                    if e.get("kind") == "alert.opened").items()},
         "robot_errors": errors, "fatal_errors": fatal, "injected_fatal": injected_fatal,
         "collisions": errors.get("COLLISION", 0),
         "min_separation_m": round(separation, 3) if math.isfinite(separation) else None,
@@ -292,8 +300,15 @@ def summarize(jobs: list[dict], missions: list[dict], events: list[dict], *, dur
     }
 
 
-def judge(summary: dict, min_completion: float) -> list[dict]:
-    """EXT-08 판정: 겹침 0, (주입 외) FATAL 0, 교착 0, 완료율."""
+def _count(values) -> dict:
+    out = {}
+    for v in values:
+        out[v] = out.get(v, 0) + 1
+    return out
+
+
+def judge(summary: dict, min_completion: float, max_gap: float = 180.0) -> list[dict]:
+    """EXT-08 판정: 겹침 0, (주입 외) FATAL 0, 교착 0, 진행 멈춤 없음, 완료율."""
     sep = summary["min_separation_m"]
     checks = [
         ("겹침 0 (최소 간격 ≥ 몸체 지름)", sep is None or sep >= summary["body_overlap_m"], f"{sep} m"),
@@ -301,6 +316,8 @@ def judge(summary: dict, min_completion: float) -> list[dict]:
         ("주입하지 않은 FATAL 0", summary["fatal_errors"] <= summary["injected_fatal"],
          f"{summary['fatal_errors']} (주입 {summary['injected_fatal']})"),
         ("교착 0", summary["deadlocks"] == 0, str(summary["deadlocks"])),
+        (f"진행 멈춤 없음 (완료 공백 ≤ {max_gap:.0f}초)", summary.get("progress_gap_s") is None
+         or summary["progress_gap_s"] <= max_gap, f"{summary.get('progress_gap_s')} 초"),
         (f"완료율 ≥ {min_completion:.0%}", (summary["completion_rate"] or 0) >= min_completion,
          str(summary["completion_rate"])),
     ]
@@ -495,7 +512,8 @@ def run_seed(a, text: str, data: dict, base_dir: Path | None, seed: int) -> int:
         sep, sep_at = min_separation(mqtt_path)
         summary = summarize(jobs, missions, events, duration=duration, robots=n, separation=sep,
                             separation_at=sep_at, injected_fatal=injected_fatal)
-        summary["checks"] = judge(summary, a.min_completion)
+        summary["progress_gap_s"] = progress_gap(events, t0, min(end_ts, t0 + duration))
+        summary["checks"] = judge(summary, a.min_completion, a.max_gap)
         checks_ok = all(c["ok"] for c in summary["checks"])
         (out / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         meta.finish(status="DONE", summary=summary)
@@ -578,6 +596,7 @@ def main(argv=None) -> int:
     r.add_argument("--out", default=str(REPO / "runs"), help="실행 폴더를 만들 곳")
     r.add_argument("--duration", type=float, help="실행 시간(초) 덮어쓰기")
     r.add_argument("--drain", type=float, default=180, help="실행 시간 뒤 남은 작업을 기다리는 최대 초 (새 미션 없음)")
+    r.add_argument("--max-gap", type=float, default=180, help="완료 사이 최대 공백(초) 판정 — 교착 감지가 못 잡는 정체")
     r.add_argument("--min-completion", type=float, default=0.8, help="완료율 판정 기준 (마무리 뒤 시점)")
     r.add_argument("--viewer", action="store_true")
     r.add_argument("--keep", action="store_true", help="끝난 뒤 Enter 를 누를 때까지 그대로 둔다")

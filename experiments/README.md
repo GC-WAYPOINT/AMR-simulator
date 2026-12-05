@@ -47,7 +47,7 @@
 - 시나리오의 `site_id`/`map_id` 는 `--spec`(기본 `sites/synth3.json` = 현장 `exp`, 맵 `floor-1`, 시작 자리 10곳)이 등록하는 현장이어야 한다. YAML 은 격리 FMS 의 검증 API(API-139)로 먼저 검사한다 (화면 SC-A12 와 같은 규칙).
 - 미션은 미션 요청 API(FR-U-08, AMR-fms#12) 전까지 **게시판 작업 대역**이다: 유형별로 보관→스테이션(SUPPLY)·스테이션→버퍼(RETRIEVE)·스테이션→보관(RETURN), EXCHANGE 는 두 작업. 스펙에 보관·버퍼가 없으면(synth3) 스테이션 사이 운반이다. `allocator`·`ai` 는 meta 에 기록만 한다 (러너가 경고).
 - 실행 시간이 끝나면 새 미션 없이 남은 작업을 `--drain`(180초)까지 기다린 뒤 지표를 낸다 (처리량은 실행 시간으로 나눔).
-- 판정(`summary.json` `checks`): 최소 간격 ≥ 몸체 지름 0.42 m(physics 참 자세), 충돌 0, 주입하지 않은 FATAL 0, 교착(`traffic.deadlock`) 0, 완료율 ≥ `--min-completion`(0.8).
+- 판정(`summary.json` `checks`): 최소 간격 ≥ 몸체 지름 0.42 m(physics 참 자세), 충돌 0, 주입하지 않은 FATAL 0, 교착(`traffic.deadlock`) 0, 진행 멈춤 없음(완료 사이 공백 ≤ `--max-gap` 180초 — 교착 감지가 못 잡는 정체), 완료율 ≥ `--min-completion`(0.8).
 - 실행 폴더 `runs/{이름}-s{seed}-{시각}/` 은 AMR-fms `ai/dataset.py` 입력 계약 그대로다 (`preprocess_run` 확인, 장애 구간 `faults.jsonl` 이 AI-3 라벨). `runs/` 는 gitignore.
 
 ## 원시 기록과 실행 메타 (AIS-01·02)
