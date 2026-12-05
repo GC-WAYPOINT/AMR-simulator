@@ -13,6 +13,12 @@
 | `mqtt_logger.py` | AIS-01: `fms/v1/#` 원시 메시지를 받은 시각과 함께 `{run}/mqtt.jsonl.gz` 로 기록 (한 줄 `{ts_recv, topic, payload}`, 설계서 표 3.5). 단독 실행 또는 `MqttLogger` 클래스. 아래 절 |
 | `run_meta.py` | AIS-02: 실행 메타 `{run}/meta.json` (시나리오·seed·대수·조건·리포 커밋 해시·CPU 최대 사용률, 90% 초과면 `INVALID`). `RunMeta` 클래스 |
 | `test_run_logging.py` | 위 둘의 시험 (자체 mosquitto 빈 포트). `.venv/bin/python experiments/test_run_logging.py` |
+| `runner.py` | **SIM-12 실험 러너**: 시나리오 YAML(FL-05, 파일 또는 FMS 에 저장한 이름) → seed 마다 격리 브로커·FMS·로봇 N대, 미션(게시판 작업 대역)·장애 주입·교통 설정, 실행 폴더(meta·mqtt·state·events·faults·reservations·summary) + 판정. 아래 절 |
+| `upload_run.py` | FR-S-17·AIS-03: 실행 폴더 → `gs://$WAYPOINT_BUCKET/raw/{run_id}/` (`gcloud storage rsync`, `--dry-run`, `--dest` 로컬 복사) |
+| `scenarios/*.yaml` | 러너 시나리오: `ext08-r10`(EXT-08 10대 e2e, 10분), `smoke-r2`(2대 2분 확인용) |
+| `test_runner.py` | 러너·업로드 순수 함수 시험 (브로커 없음). `.venv/bin/python experiments/test_runner.py` |
+| `smoke_faults.py` | FR-A-22 확인: 주행 중 API-067 속도 저하 → 해제 → FATAL (11개 검사) |
+| `ui_session.py` | 화면 확인용 격리 세션 (브로커·FMS(인증 켬)·로봇 N대·관리자 admin/admin1234), Ctrl-C 로 종료 |
 | `check_learn_vendor_routes.py` | learn_vendor zone 안을 FMS `ZonePlanner` 로 오프라인 검사 (경로 거절·존별 통과 빈도, 수십 초) |
 | `learn_vendor_zones/*.json` | 시험한 zone 안 v1(원안)~v26 (v26_airshower = 문 2·3 에어샤워 감속, AI 적용 실험 조건). 1 배속은 v16_final, **1.2 m/s·2 배속 연속 운전은 v22_fast** (v16 + 남쪽 틈·복도 띠·하차 칸 앞 감속 구역) |
 | `analyze_congestion.py` | AI-1 검증: 운행 폴더들의 배정 스냅샷 → 존 입구 대기 시간 예측, 예약 수 규칙 vs 회귀 트리 MAE (운행 단위 교차검증). scikit-learn 필요 |
@@ -27,6 +33,22 @@
 .venv/bin/python experiments/smoke_synth3.py --seed 101 --record-run logs/ai-runs/seed-101
 .venv/bin/python experiments/provision.py experiments/sites/synth3.json --fms http://127.0.0.1:8765 --site exp --robots AMR-01,AMR-02
 ```
+
+## 실험 러너 (SIM-12)
+
+```bash
+# 리포 루트에서. 10대 e2e(EXT-08), 창으로 보며, 판정 실패면 종료 코드 1
+.venv/bin/python experiments/runner.py run --scenario experiments/scenarios/ext08-r10.yaml --viewer --strict
+.venv/bin/python experiments/runner.py run --scenario experiments/scenarios/smoke-r2.yaml      # 2대 2분
+.venv/bin/python experiments/runner.py run --scenario cond4-r10 --fms http://<FMS>:8000 --key <API 키> --all-seeds
+.venv/bin/python experiments/runner.py run --scenario … --upload [--bucket waypoint-data]       # 끝난 뒤 Cloud Storage
+```
+
+- 시나리오의 `site_id`/`map_id` 는 `--spec`(기본 `sites/synth3.json` = 현장 `exp`, 맵 `floor-1`, 시작 자리 10곳)이 등록하는 현장이어야 한다. YAML 은 격리 FMS 의 검증 API(API-139)로 먼저 검사한다 (화면 SC-A12 와 같은 규칙).
+- 미션은 미션 요청 API(FR-U-08, AMR-fms#12) 전까지 **게시판 작업 대역**이다: 유형별로 보관→스테이션(SUPPLY)·스테이션→버퍼(RETRIEVE)·스테이션→보관(RETURN), EXCHANGE 는 두 작업. 스펙에 보관·버퍼가 없으면(synth3) 스테이션 사이 운반이다. `allocator`·`ai` 는 meta 에 기록만 한다 (러너가 경고).
+- 실행 시간이 끝나면 새 미션 없이 남은 작업을 `--drain`(180초)까지 기다린 뒤 지표를 낸다 (처리량은 실행 시간으로 나눔).
+- 판정(`summary.json` `checks`): 최소 간격 ≥ 몸체 지름 0.42 m(physics 참 자세), 충돌 0, 주입하지 않은 FATAL 0, 교착(`traffic.deadlock`) 0, 완료율 ≥ `--min-completion`(0.8).
+- 실행 폴더 `runs/{이름}-s{seed}-{시각}/` 은 AMR-fms `ai/dataset.py` 입력 계약 그대로다 (`preprocess_run` 확인, 장애 구간 `faults.jsonl` 이 AI-3 라벨). `runs/` 는 gitignore.
 
 ## 원시 기록과 실행 메타 (AIS-01·02)
 

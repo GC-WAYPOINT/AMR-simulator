@@ -1,0 +1,21 @@
+# EXT-08 중간 점검: FMS + 로봇 10대 e2e (synth3, 현장 exp). 실행:
+#   .venv/bin/python experiments/runner.py run --scenario experiments/scenarios/ext08-r10.yaml --viewer --strict
+# 미션은 미션 요청 API(FR-U-08) 전까지 게시판 작업으로 대신 넣는다 (runner.py 머리말).
+name: data-ext08-r10
+cond: DATA
+site_id: exp
+map_id: floor-1
+robots: 10
+duration_sec: 600
+warmup_sec: 60
+seeds: [901, 902, 903]
+traffic_control: ZONE
+missions:
+  arrival: poisson
+  rate_per_hour: 240
+  mix: {SUPPLY: 0.5, RETRIEVE: 0.25, RETURN: 0.15, EXCHANGE: 0.1}
+  due_sec: [300, 900]
+robot: {speed_noise: 0.05}
+faults:
+  - {at_sec: 240, robot: AMR-03, fault: SPEED_DEGRADE, params: {factor: 0.6, ramp_sec: 30}, duration_sec: 120}
+  - {at_sec: 300, robot: AMR-07, fault: POSE_NOISE, params: {sigma: 0.2}, duration_sec: 90}
