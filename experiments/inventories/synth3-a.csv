@@ -1,0 +1,5 @@
+container_id,item_code,qty,location
+C-W1,BOLT,100,W-K1
+C-W2,NUT,100,W-K2
+C-E1,BOLT,100,E-K1
+C-E2,NUT,100,E-K2

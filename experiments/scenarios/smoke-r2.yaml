@@ -1,0 +1,17 @@
+# 러너 확인용 짧은 시나리오 (로봇 2대, 2분). experiments/test_runner.py 의 e2e 가 쓴다.
+name: data-smoke-r2
+cond: DATA
+site_id: exp
+map_id: floor-1
+robots: 2
+duration_sec: 120
+warmup_sec: 10
+seeds: [1]
+traffic_control: ZONE
+missions:
+  arrival: fixed
+  rate_per_hour: 90
+  mix: {SUPPLY: 1}
+  due_sec: [120, 300]
+faults:
+  - {at_sec: 30, robot: AMR-01, fault: SPEED_DEGRADE, params: {factor: 0.5}, duration_sec: 20}

@@ -1,0 +1,21 @@
+# EXT-08 중간 점검: FMS + 로봇 10대 e2e (synth3, 현장 exp). 실행:
+#   .venv/bin/python experiments/runner.py run --scenario experiments/scenarios/ext08-r10.yaml --staging-idle 15 --viewer --strict
+# 교통 부하용: 초기 재고가 없어 미션을 게시판 운반 작업으로 넣는다. 미션 API·재고 확인은 ext08-missions-r10.yaml.
+name: data-ext08-r10
+cond: DATA
+site_id: exp
+map_id: floor-1
+robots: 10
+duration_sec: 600
+warmup_sec: 60
+seeds: [901, 902, 903]
+traffic_control: ZONE
+missions:
+  arrival: poisson
+  rate_per_hour: 120
+  mix: {SUPPLY: 0.5, RETRIEVE: 0.25, RETURN: 0.15, EXCHANGE: 0.1}
+  due_sec: [300, 900]
+robot: {speed_noise: 0.05}
+faults:
+  - {at_sec: 240, robot: AMR-03, fault: SPEED_DEGRADE, params: {factor: 0.6, ramp_sec: 30}, duration_sec: 120}
+  - {at_sec: 300, robot: AMR-07, fault: POSE_NOISE, params: {sigma: 0.2}, duration_sec: 90}
