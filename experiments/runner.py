@@ -400,6 +400,14 @@ def run_seed(a, text: str, data: dict, base_dir: Path | None, seed: int) -> int:
         map_id = info["map_id"]
         check = fms.post("/experiments/scenarios/validate", {"yaml": text})   # API-139 (오류면 ProvisionError 422)
         warnings += check.get("warnings", [])
+        if traffic == "RESERVATION":
+            # 시공간 예약은 작업용 로드맵이 있어야 한다: 맵에서 자동 생성해 저장하고 작업 경로에 쓰게 켠다
+            version = next(m["active_version"] for m in fms.get(f"/sites/{SITE}/maps") if m["map_id"] == map_id)
+            rm = f"/sites/{SITE}/maps/{map_id}/roadmap"
+            graph = fms.post(rm + "/generate", {"map_version": version, "robot_width": 0.6})
+            put(base, rm, graph)
+            put(base, rm + "/routing", {"map_version": version, "use_for_jobs": True})
+            print(f"  로드맵 자동 생성: node {len(graph['nodes'])}, edge {len(graph['edges'])}")
         if traffic in ("ZONE", "RESERVATION"):
             put(base, f"/sites/{SITE}/maps/{map_id}/traffic", {"traffic_control": traffic})
 
