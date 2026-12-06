@@ -224,6 +224,59 @@ def setup(fms: Fms, data_root: Path, site: str, robots: list[str], n_chargers: i
     return map_id
 
 
+def apply_fms_ops(fms: Fms, site: str, ops_file: Path, fms_data_root=None) -> None:
+    """--fms-ops: 주차 위치·경유점을 더하고 location 대기 지점(wait_point)·동시 접근 상한(max_inbound)을 건다 (FR-S-24).
+
+    러너의 하차 칸 배정기 없이 FMS 가 몰림을 다루는지 볼 때 쓴다. 이미 있는 이름은 건너뛴다."""
+    ops = json.loads(ops_file.read_text(encoding="utf-8"))
+    map_id, _ = site_map(fms, site)
+    have = {l["name"] for l in fms.get(f"/sites/{site}/locations")}
+    for kind, items in (("parking", ops.get("parking", [])), ("waypoint", ops.get("waypoints", []))):
+        for p in items:
+            if p["name"] in have:
+                continue
+            _, ver = site_map(fms, site)
+            fms.post(f"/sites/{site}/maps/{map_id}/locations",
+                     {k: p[k] for k in ("name", "x", "y", "theta")} | {"type": kind, "base_version": ver})
+            print(f"  {kind} 추가 {p['name']} ({p['x']}, {p['y']})")
+    zones_now = {z["name"] for z in json.loads((version_dir(Path(fms_data_root), site, map_id, site_map(fms, site)[1])
+                                                 / "annotations.json").read_text())["zones"]} if fms_data_root else set()
+    if ops.get("delete_zones") and fms_data_root:
+        cur = json.loads((version_dir(Path(fms_data_root), site, map_id, site_map(fms, site)[1])
+                          / "annotations.json").read_text())["zones"]
+        for z in cur:
+            if z["name"] in ops["delete_zones"]:
+                _, ver = site_map(fms, site)
+                fms._send("DELETE", f"/sites/{site}/maps/{map_id}/zones/{z['zone_id']}?base_version={ver}", None, None)
+                zones_now.discard(z["name"])
+                print(f"  zone 삭제 {z['name']}")
+    for z in ops.get("zones", []):   # 축 정렬 사각형 zone (gate 없는 점유 존 = 노드 없는 점유 존)
+        if z["name"] in zones_now:
+            continue
+        _, ver = site_map(fms, site)
+        fms.post(f"/sites/{site}/maps/{map_id}/zones",
+                 {k: z[k] for k in ("name", "type", "x", "y", "width", "height", "gates", "speed_limit") if k in z}
+                 | {"base_version": ver})
+        print(f"  zone 추가 {z['name']} ({z['type']}, {z['x']},{z['y']} {z['width']}x{z['height']})")
+    if ops.get("traffic"):   # 맵 교통 옵션 (route_policy: distance | rule | ai 등, FR-S-15)
+        fms._send("PUT", f"/sites/{site}/maps/{map_id}/traffic", json.dumps(ops["traffic"]).encode(), "application/json")
+        print(f"  교통 옵션 {ops['traffic']}")
+    if ops.get("staging"):   # FMS 유휴 로봇 주차 복귀 (충전 정책의 staging): 막다른 하차 칸에 선 채 남지 않게
+        policy = fms.get(f"/sites/{site}/charging")
+        policy["staging"] = dict(policy.get("staging") or {}, **ops["staging"])
+        fms._send("PUT", f"/sites/{site}/charging", json.dumps(policy).encode(), "application/json")
+        print(f"  주차 복귀 {policy['staging']}")
+    for name in sorted(set(ops.get("wait_points", {})) | set(ops.get("max_inbound", {}))):
+        body = {}
+        if name in ops.get("wait_points", {}):
+            body["wait_point"] = ops["wait_points"][name]
+        if name in ops.get("max_inbound", {}):
+            body["max_inbound"] = ops["max_inbound"][name]
+        fms._send("PUT", f"/sites/{site}/locations/{urllib.request.quote(name)}", json.dumps(body).encode(),
+                  "application/json")
+        print(f"  {name}: {body}")
+
+
 def _zone_key(z):
     xs, ys = [p["x"] for p in z["polygon"]], [p["y"] for p in z["polygon"]]
     gates = tuple((g["gate_id"], *(round(g[k][c], 3) for k in ("wait", "exit") for c in ("x", "y", "theta")))
@@ -399,6 +452,8 @@ def run(a):
         print("로봇 인자:", " ".join(robot_args(a)), flush=True)
         map_id = setup(fms, tmp / "fms", SITE, robots, a.robots, staging=a.staging and a.dispatch,
                        oneway=a.oneway_doors)
+        if a.fms_ops:
+            apply_fms_ops(fms, SITE, Path(a.fms_ops), tmp / "fms")
         _, ver = site_map(fms, SITE)
         vdir = version_dir(tmp / "fms", SITE, map_id, ver)
         ann = json.loads((vdir / "annotations.json").read_text())
@@ -896,6 +951,7 @@ def main():
                    help="fms/v1/# 원시 기록(mqtt.jsonl.gz, AIS-01)을 끈다")
     r.add_argument("--mqtt-exclude", nargs="*", default=[],
                    help="원시 기록에서 뺄 토픽 마지막 단계 (예: physics -- 20 Hz 디버그 토픽)")
+    r.add_argument("--fms-ops", help="FMS 운영 요소 JSON (주차·대기 지점·동시 접근 상한, 예: experiments/sites/cleanroom2_ops.json)")
     r.add_argument("--viewer", action="store_true")
     r.add_argument("--keep", action="store_true")
     s = sub.add_parser("setup")
