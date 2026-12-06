@@ -36,9 +36,14 @@ FMS 번들). 따라가는 로봇의 맵이 바뀌면 화면 맵을 바꾸고, �
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import sys
+import threading
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -136,6 +141,49 @@ class MapFollower:
         self.resolver.request(uid, version)
 
 
+class ReservationPoller:
+    """SIM-16: FMS 시공간 예약(API-075 `GET /api/v1/traffic/reservations?map_uid=`)을 1초마다 읽는다.
+
+    별도 스레드에서 HTTP 를 하고 결과만 넘긴다 (Qt 타이머가 HTTP 를 기다리지 않게). 지금 보는 맵 uid 가 없으면
+    (로컬 --map) 읽지 않는다. ZONE 맵이거나 FMS 가 없으면 빈 목록이다. 키 V 로 표시를 끈다.
+    """
+    PERIOD = 1.0
+
+    def __init__(self, fms: str, key: str = ""):
+        self.base = fms.rstrip("/")
+        self.key = key
+        self.map_uid: str | None = None
+        self.items: list | None = None
+        self.version = 0
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, name="reservation-poller", daemon=True)
+
+    def start(self) -> None:
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+
+    def _fetch(self, uid: str) -> list:
+        q = urllib.parse.urlencode({"map_uid": uid, "horizon_s": 30})
+        req = urllib.request.Request(f"{self.base}/api/v1/traffic/reservations?{q}")
+        if self.key:
+            req.add_header("Authorization", f"Bearer {self.key}")
+        try:
+            with urllib.request.urlopen(req, timeout=2.0) as r:
+                return json.loads(r.read()).get("items") or []
+        except (urllib.error.URLError, OSError, ValueError):
+            return []
+
+    def _run(self) -> None:
+        while not self._stop.wait(self.PERIOD):
+            uid = self.map_uid
+            items = self._fetch(uid) if uid else []
+            if items != self.items:
+                self.items = items
+                self.version += 1
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="MQTT 로 로봇들을 관측해 맵 위에 표시 (Qt 뷰어)")
     parser.add_argument("metadata", nargs="?", help="맵 메타데이터 JSON 경로 (주면 정적 맵. 없으면 로봇을 따라간다)")
@@ -151,6 +199,9 @@ def main() -> int:
     parser.add_argument("--host", default="localhost", help="MQTT 브로커 호스트")
     parser.add_argument("--port", type=int, default=1883, help="MQTT 브로커 포트")
     parser.add_argument("--no-orders", action="store_true", help="order 토픽은 구독하지 않는다")
+    parser.add_argument("--no-reservations", action="store_true",
+                        help="FMS 예약 구간(SIM-16)을 읽지 않는다 (--fms 가 빈 문자열이어도 안 읽는다)")
+    parser.add_argument("--fms-key", default="", help="--fms 의 API 키 (인증을 켠 FMS 에서 예약 조회)")
     parser.add_argument("--log-level", default="INFO")
     args = parser.parse_args()
 
@@ -190,11 +241,27 @@ def main() -> int:
         resolver = MapResolver([Path(p) for p in args.map_cache], args.fms or None)
         follower = MapFollower(window, monitor, resolver, args.follow, has_fallback=bool(args.fallback_map))
 
+    poller = None
+    if args.fms and not args.no_reservations:
+        poller = ReservationPoller(args.fms, args.fms_key)
+        poller.start()
+    shown = {"version": 0}
+
     def on_timer() -> None:
         now = time.time()
         monitor.pump()
         if follower is not None:
             follower.tick(now)
+        if poller is not None:
+            canvas = window.canvas
+            # 정적 맵(메타 JSON 을 준 실행)은 canvas.map_uid 가 없다 — 그 맵에 그려지는 로봇이 보고한 uid 를 쓴다
+            uid = canvas.map_uid or next((v.map_uid for v in canvas.robots.values() if v.map_uid), None)
+            if poller.map_uid != uid:   # 층이 바뀌면 set_map 이 그림을 지웠다 — 다음 결과를 다시 그린다
+                poller.map_uid = uid
+                shown["version"] = -1
+            if poller.version != shown["version"]:
+                shown["version"] = poller.version
+                window.update_reservations(poller.items)
         window.refresh(now)
 
     timer = QTimer()
@@ -208,6 +275,8 @@ def main() -> int:
     finally:
         timer.stop()
         monitor.stop()
+        if poller is not None:
+            poller.stop()
 
 
 if __name__ == "__main__":

@@ -27,6 +27,8 @@ struct DynamicObstacle {
     // 몸체 모양. 0 이면 width x height 사각형, 0 보다 크면 그 반지름의 원판이다 (다른 로봇: 물리 충돌 형상과 같다).
     // 감지/계획은 항상 사각형(x, y, width, height)을 쓰고, 이 값은 충돌 판정(overlaps_disc)에만 쓴다.
     double body_radius = 0.0;
+    // 이동 예측 장애물 (EXT-09): 다른 로봇이 지금 속도로 갈 자리. 감지/계획에만 쓰고 충돌 판정에서는 뺀다
+    bool predicted = false;
 
     double distance_to(double px, double py) const;
     // 중심 (cx, cy), 반지름 r 인 원판(로봇 몸체)이 이 장애물 몸체와 겹치는가

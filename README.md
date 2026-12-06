@@ -163,7 +163,7 @@ build/bin/place_obstacle --world --clear --obstacle-id box
 장애물과 다른 로봇은 통과할 수 없다. 달리는 중에 몸체(반지름 `width/2 - 0.04` 원판)가 장애물이나 다른 로봇과 겹치면 FATAL `COLLISION`
 (`hit obstacle <id>` / `hit robot <id>`)이 나고 오더를 버린다. 서 있는 로봇에 장애물이 와서 닿은 것은 오류가 아니다.
 
-한계: 이동 예측이 없어서 두 로봇이 같은 시각에 직각으로 교차하면 늦게 반응해 `COLLISION` 이 나거나 맞닿은 채 서로 기다린다
+한계: 기본값에서는 이동 예측이 없어서 두 로봇이 같은 시각에 직각으로 교차하면 늦게 반응해 `COLLISION` 이 나거나 맞닿은 채 서로 기다린다. `--predict-time 2` 를 주면 다른 로봇이 진행 방향으로 2초 동안 갈 자리(쓸고 가는 몸체의 경계 상자)도 장애물로 보고 미리 우회·대기한다 (EXT-09, 계획에만 쓰고 충돌 판정에서는 뺀다. `scripts/scenarios/crossing_predict.json` 통과). FMS 교통 관제와의 상호작용을 아직 실험하지 않아 기본은 꺼 두었다
 (`scripts/scenarios/crossing.json`). 통과 폭이 없는 복도에서 마주치면 둘 다 기다린다. 이런 상황은 FMS 교통 관제가 막아야 한다.
 
 ### 다중 로봇 시나리오 (`tools/run_scenario.py`)
@@ -540,4 +540,4 @@ Qt 는 메인스레드 전용이라 `--gui` 주면 tick/MQTT 루프를 백그라
 
 - 로봇 자체를 장애물로 인식 (해결: 로봇 간 인식)
     예전에는 로봇끼리 서로를 못 봐서 겹쳐 지나갔다. 이제 같은 브로커의 로봇을 장애물로 인식해 피하고, 몸체가 겹치면 `COLLISION` 이 난다.
-    남은 한계: 이동 예측이 없어서 같은 시각에 직각으로 교차하면 늦게 반응한다 (`scripts/scenarios/crossing.json` 이 실패한다). 통과 폭이 없는 복도에서 마주치면 둘 다 기다린다. FMS 관제로 막아야 하는 상황이다.
+    남은 한계: 기본값에서는 이동 예측이 없어서 같은 시각에 직각으로 교차하면 늦게 반응한다 (`scripts/scenarios/crossing.json` 이 실패한다, `--predict-time` 을 켜면 `crossing_predict.json` 통과). 통과 폭이 없는 복도에서 마주치면 둘 다 기다린다. FMS 관제로 막아야 하는 상황이다.

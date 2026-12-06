@@ -63,6 +63,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from mqtt_logger import MqttLogger, read_records  # noqa: E402
 from provision import Fms, ProvisionError, provision  # noqa: E402
 from run_meta import RunMeta  # noqa: E402
+from run_monitor import RunMonitor  # noqa: E402
 from smoke_synth3 import free_port, wait_http  # noqa: E402
 
 REPO = Path(__file__).resolve().parent.parent
@@ -369,6 +370,7 @@ def run_seed(a, text: str, data: dict, base_dir: Path | None, seed: int) -> int:
     warnings = unsupported(data)
     traffic = data.get("traffic_control")
     procs, checks_ok = [], True
+    monitor = None   # FR-A-19 실행 모니터 (--monitor)
 
     def spawn(pname, cmd, cwd, env=None):
         p = subprocess.Popen(cmd, cwd=cwd, env=env, stdout=open(logs / f"{pname}.log", "w"),
@@ -398,6 +400,14 @@ def run_seed(a, text: str, data: dict, base_dir: Path | None, seed: int) -> int:
         map_id = info["map_id"]
         check = fms.post("/experiments/scenarios/validate", {"yaml": text})   # API-139 (오류면 ProvisionError 422)
         warnings += check.get("warnings", [])
+        if traffic == "RESERVATION":
+            # 시공간 예약은 작업용 로드맵이 있어야 한다: 맵에서 자동 생성해 저장하고 작업 경로에 쓰게 켠다
+            version = next(m["active_version"] for m in fms.get(f"/sites/{SITE}/maps") if m["map_id"] == map_id)
+            rm = f"/sites/{SITE}/maps/{map_id}/roadmap"
+            graph = fms.post(rm + "/generate", {"map_version": version, "robot_width": 0.6})
+            put(base, rm, graph)
+            put(base, rm + "/routing", {"map_version": version, "use_for_jobs": True})
+            print(f"  로드맵 자동 생성: node {len(graph['nodes'])}, edge {len(graph['edges'])}")
         if traffic in ("ZONE", "RESERVATION"):
             put(base, f"/sites/{SITE}/maps/{map_id}/traffic", {"traffic_control": traffic})
 
@@ -446,6 +456,9 @@ def run_seed(a, text: str, data: dict, base_dir: Path | None, seed: int) -> int:
                               "speed_noise": noise, "site_id": SITE, "map_id": map_id, "spec": spec_path.name,
                               "fms_url": base, "warnings": warnings}).start()
         (out / "scenario.yaml").write_text(text, encoding="utf-8")
+        # FR-A-19: 관리자 FMS(--monitor)에 실행 등록. 실패해도 실험은 계속한다
+        monitor = RunMonitor.start(a.monitor, a.monitor_key or a.key, scenario=name, seed=seed, run_id=run_id,
+                                   commits=meta.commits, log_prefix=str(out))
         for w in warnings:
             print("  경고:", w)
 
@@ -455,8 +468,9 @@ def run_seed(a, text: str, data: dict, base_dir: Path | None, seed: int) -> int:
         missions, events, last_event = [], [], 0
         resv = open(out / "reservations.jsonl", "w", encoding="utf-8")
         t0 = time.time()
-        next_poll = next_snap = 0.0
+        next_poll = next_snap = next_report = 0.0
         mission_seq = injected_fatal = 0
+        stopped = False
         print(f"  미션 {len(arrivals)}건 예정, 장애 주입 {len(faults)}건")
         while True:
             now = time.time() - t0
@@ -506,6 +520,20 @@ def run_seed(a, text: str, data: dict, base_dir: Path | None, seed: int) -> int:
                     batch.sort(key=lambda e: e["id"])
                     last_event = batch[-1]["id"]
                     events.extend(batch)
+            if monitor is not None and now >= next_report:
+                next_report = now + 5
+                done = sum(1 for e in events if e.get("kind") == "job.success" and not (e.get("data") or {}).get("system"))
+                failed = sum(1 for e in events if e.get("kind") == "job.failed" and not (e.get("data") or {}).get("system"))
+                recent = meta.samples[-10:]
+                live = {"completed": done, "failed": failed,
+                        "throughput_per_h": round(done / (now / 3600.0), 2) if now > 0 else 0.0,
+                        "deadlocks": sum(1 for e in events if e.get("kind") == "traffic.deadlock"),
+                        "stalls": sum(1 for e in events if e.get("kind") == "traffic.stall")}
+                if monitor.report(progress=now / duration, cpu=sum(recent) / len(recent) if recent else None,
+                                  live=live):
+                    print(f"  {now:6.1f}s 관리자 중지 요청 (STOP_REQUESTED) — 정리하고 끝낸다")
+                    stopped = True
+                    break
             if now >= next_snap:
                 next_snap = now + 5
                 snap = {"ts": time.time(), "zones": fms.get(f"/sites/{SITE}/maps/{map_id}/traffic")}
@@ -517,7 +545,7 @@ def run_seed(a, text: str, data: dict, base_dir: Path | None, seed: int) -> int:
         ours = {m["job_id"] for m in missions if m.get("job_id")}
         if use_api:
             ours = {j["job_id"] for j in fms.get(f"/sites/{SITE}/jobs") if not j.get("system")}
-        drain_end = time.time() + a.drain
+        drain_end = time.time() + (0 if stopped else a.drain)
         while time.time() < drain_end:
             left = [j for j in fms.get(f"/sites/{SITE}/jobs") if j["job_id"] in ours and j["status"] not in TERMINAL]
             if not left:
@@ -556,8 +584,10 @@ def run_seed(a, text: str, data: dict, base_dir: Path | None, seed: int) -> int:
         summary["checks"] = judge(summary, a.min_completion, a.max_gap)
         checks_ok = all(c["ok"] for c in summary["checks"])
         (out / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        meta.finish(status="DONE", summary=summary)
+        meta.finish(status="FAILED" if stopped else "DONE", summary=summary)
         meta = None
+        if monitor is not None:
+            monitor.finish("FAILED" if stopped else "DONE", {**{k: v for k, v in summary.items()}, "stopped": int(stopped)})
         print_summary(run_id, summary, out)
         if a.upload:
             from upload_run import upload_run
@@ -570,6 +600,8 @@ def run_seed(a, text: str, data: dict, base_dir: Path | None, seed: int) -> int:
             logger.stop()
         if meta is not None:
             meta.finish(status="FAILED")
+        if monitor is not None and not monitor.finished:
+            monitor.finish("FAILED")
         for p in reversed(procs):
             p.terminate()
         for p in procs:
@@ -663,6 +695,8 @@ def main(argv=None) -> int:
                    help="0 보다 크면 FMS 유휴 대기 위치 복귀(staging)를 켠다 (이 초 동안 유휴면 주차 지점으로)")
     r.add_argument("--max-gap", type=float, default=180, help="완료 사이 최대 공백(초) 판정 — 교착 감지가 못 잡는 정체")
     r.add_argument("--min-completion", type=float, default=0.8, help="완료율 판정 기준 (마무리 뒤 시점)")
+    r.add_argument("--monitor", help="실행을 등록·보고할 관리자 FMS 주소 (FR-A-19 실험 실행 모니터). 시나리오가 그 FMS 에 저장돼 있어야 한다")
+    r.add_argument("--monitor-key", default=os.environ.get("FMS_MONITOR_KEY", ""), help="--monitor 의 API 키 (없으면 --key)")
     r.add_argument("--viewer", action="store_true")
     r.add_argument("--keep", action="store_true", help="끝난 뒤 Enter 를 누를 때까지 그대로 둔다")
     r.add_argument("--strict", action="store_true", help="판정 실패면 종료 코드 1")

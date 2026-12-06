@@ -670,6 +670,10 @@ class MapCanvas(QGraphicsView):
 
         self._show_zones = True
         self._zone_items: list[QGraphicsPolygonItem] = []
+        # SIM-16: FMS 시공간 예약(RESERVATION 맵) 표시. fleet_monitor_qt 가 FMS API 를 주기적으로 읽어 넘긴다
+        self._show_reservations = True
+        self._reservation_items: list = []
+        self._reservation_count = 0
 
         self._scene = QGraphicsScene(self)
         self.setScene(self._scene)
@@ -877,6 +881,7 @@ class MapCanvas(QGraphicsView):
             ("경로", [
                 ("T", "계획 경로", self._show_planned_path), ("N", "Global 경로", self._show_global),
                 ("M", "계획 반경 / 합류점", self._show_local_plan),
+                ("V", f"FMS 예약 구간  ({self._reservation_count}개)", self._show_reservations),
             ]),
             ("디버그", [
                 ("P", "물리 패널", self._show_physics_hud), ("L", "지나온 궤적", self._show_trail),
@@ -935,6 +940,7 @@ class MapCanvas(QGraphicsView):
         self._scene.clear()          # 맵/격자/원점/구역/로봇 그림 전부 (C++ 객체가 지워진다)
         self._robot_items.clear()    # 지워진 그림을 다시 만지지 않게 참조도 버린다
         self._zone_items = []
+        self._reservation_items = []   # scene.clear() 로 지워졌다. 다음 예약 조회 때 새 맵에 다시 그린다
         for entry in self._world.values():   # 그림은 scene.clear() 로 사라졌다. 장애물 자체는 남아 있으니 아래에서 다시 그린다
             entry["item"] = None
         self.map = map_model
@@ -1145,6 +1151,51 @@ class MapCanvas(QGraphicsView):
         lines = [self._events[k] for k in sorted(self._events)][-EVENT_LOG_MAX_LINES:]
         self.event_label.setText("\n".join(lines))
         self._layout_hud()
+
+    # -- FMS 예약 구간 (SIM-16) ----------------------------------------------------
+    # 허가된 구간(released)은 로봇 색 굵은 실선, 아직 허가 전인 예약 시간창은 가는 점선. 지난 시간창(overdue)은 흐리게.
+
+    def update_reservations(self, items: Optional[list]) -> None:
+        for item in self._reservation_items:
+            self._scene.removeItem(item)
+        self._reservation_items = []
+        items = items or []
+        self._reservation_count = len(items)
+        meta = self.map.metadata
+        res = meta.resolution
+        for r in items:
+            geom = r.get("geometry") or []
+            if not geom:
+                continue
+            color = QColor(self.robot_color(r["robot_id"])) if r.get("robot_id") in self.robots else QColor("#c0c0c8")
+            if r.get("overdue"):
+                color.setAlpha(90)
+            pen = QPen(color)
+            pen.setCosmetic(True)
+            if r.get("released"):
+                pen.setWidthF(5.0)
+            else:
+                pen.setWidthF(2.0)
+                pen.setStyle(Qt.DashLine)
+            if len(geom) == 2:
+                a = world_to_scene(meta, *geom[0])
+                b = world_to_scene(meta, *geom[1])
+                item = QGraphicsLineItem(a.x(), a.y(), b.x(), b.y())
+                item.setPen(pen)
+            else:
+                rad = 0.18 / res
+                c = world_to_scene(meta, *geom[0])
+                item = QGraphicsEllipseItem(c.x() - rad, c.y() - rad, 2 * rad, 2 * rad)
+                item.setPen(pen)
+                if r.get("released"):
+                    fill = QColor(color)
+                    fill.setAlpha(110)
+                    item.setBrush(QBrush(fill))
+            item.setZValue(3.5)          # 구역 위, 로봇 아래
+            item.setToolTip(f'{r.get("robot_id")} {r.get("kind")} {r.get("resource")}')
+            item.setVisible(self._show_reservations)
+            self._scene.addItem(item)
+            self._reservation_items.append(item)
 
     def robot_color(self, robot_id: str) -> QColor:
         ordered = sorted(self.robots)
@@ -1400,6 +1451,10 @@ class MapCanvas(QGraphicsView):
                 v.gt_trail.clear()
                 v.trail_dirty = True
                 v.peak_slip = v.peak_force = 0.0
+        elif key == "v":
+            self._show_reservations = not self._show_reservations
+            for item in self._reservation_items:
+                item.setVisible(self._show_reservations)
         elif key == "z":
             self._show_zones = not self._show_zones
             for item in self._zone_items:
@@ -1446,6 +1501,9 @@ class FleetViewWindow(QMainWindow):
 
     def update_navigation(self, *a, **kw) -> None:
         self.canvas.update_navigation(*a, **kw)
+
+    def update_reservations(self, *a, **kw) -> None:
+        self.canvas.update_reservations(*a, **kw)
 
     def update_world_obstacle(self, *a, **kw) -> None:
         self.canvas.update_world_obstacle(*a, **kw)

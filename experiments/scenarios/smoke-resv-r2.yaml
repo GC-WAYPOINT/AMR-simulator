@@ -1,0 +1,17 @@
+# 러너 확인용 짧은 시나리오 (로봇 2대, 2분, RESERVATION). 로드맵은 러너가 자동 생성한다. 뷰어 예약 표시(SIM-16) 확인용
+name: data-smoke-resv-r2
+cond: DATA
+site_id: exp
+map_id: floor-1
+robots: 2
+duration_sec: 120
+warmup_sec: 10
+seeds: [1]
+traffic_control: RESERVATION
+missions:
+  arrival: fixed
+  rate_per_hour: 90
+  mix: {SUPPLY: 1}
+  due_sec: [120, 300]
+faults:
+  - {at_sec: 30, robot: AMR-01, fault: SPEED_DEGRADE, params: {factor: 0.5}, duration_sec: 20}
