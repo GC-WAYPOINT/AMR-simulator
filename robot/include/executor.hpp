@@ -42,6 +42,8 @@ public:
     MapSync* map_sync = nullptr;    // 없으면 SET_MAP 은 로깅만 (소유하지 않음)
     PathRefineParams path_refine;   // enabled=false 가 기본 (A* 결과 그대로 사용)
     bool smooth_enabled = true;     // 곡선 주행 (코너 Bézier + Pure Pursuit). --no-smooth-path 로 끔
+    // 이동 예측 (EXT-09, --predict-time): 다른 로봇이 진행 방향으로 이 시간(초) 동안 갈 자리를 장애물로 본다. 0 = 끔
+    double predict_time = 0.0;
     SmoothParams smooth;
     ObstacleMemory obstacle_memory; // 범위 밖 정지 장애물 기억 (--obstacle-memory)
     LocalPlanner local_planner;     // 장애물 우회 (config.radius = --local-plan-radius)

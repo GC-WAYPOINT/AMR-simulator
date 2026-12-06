@@ -47,6 +47,7 @@ bool segment_intersects_rect(double ax, double ay, double bx, double by, double 
 constexpr double kMaxTickDt = 0.1;  // s
 // 이 속도(m/s)보다 빠르게 가는 중에 장애물이 몸체와 겹치면 충돌로 본다. 그보다 느리면(서 있으면) 장애물이 와서 닿은 것이다
 constexpr double kContactMovingSpeed = 0.05;
+constexpr double kPredictMinSpeed = 0.1;   // 이보다 느린 로봇은 이동 예측 장애물을 만들지 않는다 (EXT-09)
 
 }  // namespace
 
@@ -452,6 +453,20 @@ void OrderExecutor::sync_world(const std::vector<WorldObstacle>& world, const st
         o.height = p.length * sn + p.width * c;
         o.source = ObstacleSource::ROBOT;
         o.body_radius = body_disc_radius(p.width);  // 충돌 판정은 그 로봇의 물리 충돌 원판으로
+        // 이동 예측 (EXT-09): 달리는 로봇이면 지금 속도로 predict_time 초 뒤 자리까지 쓸고 가는 몸체의 경계 상자를
+        // 따로 둔다. 동시 직각 교차에서 상대의 지금 위치만 보면 1 초 전에야 우회를 시작해 충돌하던 한계를 줄인다.
+        if (predict_time > 0 && std::abs(p.v) > kPredictMinSpeed) {
+            const double reach = p.v * predict_time;
+            const double ex = p.x + reach * std::cos(p.theta), ey = p.y + reach * std::sin(p.theta);
+            DynamicObstacle q;
+            q.obstacle_id = "robot:" + p.id + "~pred";
+            const double x0 = std::min(p.x, ex) - o.width / 2, x1 = std::max(p.x, ex) + o.width / 2;
+            const double y0 = std::min(p.y, ey) - o.height / 2, y1 = std::max(p.y, ey) + o.height / 2;
+            q.x = (x0 + x1) / 2; q.y = (y0 + y1) / 2; q.width = x1 - x0; q.height = y1 - y0;
+            q.source = ObstacleSource::ROBOT;
+            q.predicted = true;
+            items.push_back(std::move(q));
+        }
         items.push_back(std::move(o));
     }
     obstacle_field.sync_external("robot:", items);
@@ -602,7 +617,7 @@ bool OrderExecutor::check_obstacle_contact(bool moving) {
     std::set<std::string> now;
     const DynamicObstacle* hit = nullptr;
     for (auto& [id, o] : obstacle_field.obstacles) {
-        if (!o.overlaps_disc(x, y, r)) continue;
+        if (o.predicted || !o.overlaps_disc(x, y, r)) continue;   // 예측 장애물은 실제 몸체가 아니다
         now.insert(id);
         if (!hit && !colliding_ids_.count(id)) hit = &o;
     }

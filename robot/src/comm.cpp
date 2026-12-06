@@ -181,6 +181,7 @@ void RobotComm::on_peer_physics(const std::string& peer_id, const std::string& p
     cJSON* w = cJSON_GetObjectItemCaseSensitive(j, "width");
     cJSON* l = cJSON_GetObjectItemCaseSensitive(j, "length");
     cJSON* mid = cJSON_GetObjectItemCaseSensitive(j, "map_id");
+    cJSON* vf = cJSON_GetObjectItemCaseSensitive(j, "v_fwd");
     if (cJSON_IsNumber(x) && cJSON_IsNumber(y)) {
         PeerEntry e;
         e.robot.id = peer_id;
@@ -190,6 +191,7 @@ void RobotComm::on_peer_physics(const std::string& peer_id, const std::string& p
         if (cJSON_IsNumber(w) && w->valuedouble > 0) e.robot.width = w->valuedouble;
         if (cJSON_IsNumber(l) && l->valuedouble > 0) e.robot.length = l->valuedouble;
         if (cJSON_IsString(mid)) e.robot.map_id = mid->valuestring;
+        if (cJSON_IsNumber(vf)) e.robot.v = vf->valuedouble;
         e.seen = std::chrono::steady_clock::now();
         std::lock_guard<std::mutex> lock(mutex_);
         peers_[peer_id] = std::move(e);

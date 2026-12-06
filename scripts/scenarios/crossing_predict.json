@@ -1,0 +1,67 @@
+{
+  "_설명": "EXT-09 이동 예측: crossing.json 과 같은 동시 직각 교차에 --predict-time 2 를 켠다. 상대가 2초 동안 갈 자리를 장애물로 보고 미리 우회·대기한다.",
+  "map": "maps/empty_hall1/fms_map.json",
+  "timeout": 120,
+  "robots": [
+    {
+      "id": "A",
+      "x": 8,
+      "y": 6,
+      "theta": 0,
+      "args": [
+        "--predict-time",
+        "2"
+      ]
+    },
+    {
+      "id": "B",
+      "x": 13,
+      "y": 1,
+      "theta": 1.57,
+      "args": [
+        "--predict-time",
+        "2"
+      ]
+    }
+  ],
+  "orders": [
+    {
+      "robot": "A",
+      "at": 1,
+      "path": [
+        "18,6,0"
+      ]
+    },
+    {
+      "robot": "B",
+      "at": 1,
+      "path": [
+        "13,10.5,1.57"
+      ]
+    }
+  ],
+  "expect": [
+    {
+      "robot": "A",
+      "pose": [
+        18,
+        6
+      ],
+      "tol": 0.05
+    },
+    {
+      "robot": "B",
+      "pose": [
+        13,
+        10.5
+      ],
+      "tol": 0.05
+    },
+    {
+      "no_fatal": true
+    },
+    {
+      "min_separation": 0.45
+    }
+  ]
+}

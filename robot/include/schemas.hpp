@@ -377,6 +377,7 @@ struct PeerRobot {
     std::string id;
     double x = 0, y = 0, theta = 0;
     double width = 0.5, length = 0.7;
+    double v = 0;            // 진행 방향 속도 (physics v_fwd, m/s). 이동 예측(EXT-09)에 쓴다
     std::string map_id;
 };
 
