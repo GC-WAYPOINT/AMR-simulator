@@ -2,6 +2,7 @@
 """화면 확인용 격리 세션: 브로커 + FMS + 로봇 N대(synth3)를 빈 포트로 띄우고 관리자 계정을 만든 뒤 기다린다.
 
     .venv/bin/python experiments/ui_session.py [--robots 2] [--viewer]     # 리포 루트에서, Ctrl-C 로 종료
+    .venv/bin/python experiments/ui_session.py --spec sites/synth3_ops.json --inventory synth3-a.csv   # 미션·재고 화면용
 
 React 화면(`/react/`)은 FMS 리포에서 `npm run build` 로 frontend/dist 를 만들어 둬야 보인다.
 로그인: admin / admin1234 (임시 데이터라 세션이 끝나면 사라진다). 운영 중인 1883 브로커는 건드리지 않는다.
@@ -27,11 +28,19 @@ SPEC = REPO / "experiments" / "sites" / "synth3.json"
 STARTS = [(1.2, 9.0), (1.2, 5.0), (5.0, 1.2), (9.0, 1.2)]
 
 
+def _stop_on_term(signum, frame):
+    raise KeyboardInterrupt   # SIGTERM 도 Ctrl-C 처럼 자식(브로커·FMS·로봇·뷰어)을 정리하고 끝낸다
+
+
 def main():
+    import signal
+    signal.signal(signal.SIGTERM, _stop_on_term)
     ap = argparse.ArgumentParser()
     ap.add_argument("--robots", type=int, default=2)
     ap.add_argument("--viewer", action="store_true")
     ap.add_argument("--port", type=int, default=0, help="FMS HTTP 포트 (0 = 빈 포트)")
+    ap.add_argument("--spec", default=str(SPEC), help="현장 사양 JSON (experiments/ 기준 상대 경로 가능)")
+    ap.add_argument("--inventory", help="초기 재고 CSV (experiments/inventories/ 기준 가능) — 미션·재고 화면 확인용")
     a = ap.parse_args()
     tmp = Path(tempfile.mkdtemp(prefix="ui_session_"))
     mport, hport = free_port(), a.port or free_port()
@@ -56,15 +65,25 @@ def main():
             print("FMS 기동 실패:", (logs / "fms.log").read_text()[-2000:])
             return 1
         ids = [f"AMR-{i + 1:02d}" for i in range(a.robots)]
-        provision(base, SPEC, "exp", ids)
+        spec = Path(a.spec) if Path(a.spec).is_file() else REPO / "experiments" / a.spec
+        provision(base, spec, "exp", ids)
+        if a.inventory:
+            from runner import register_inventory
+            warnings, _ = register_inventory(Fms(base), a.inventory, None)
+            for w in warnings:
+                print("경고:", w)
         Fms(base).post("/users", {"login_id": "admin", "name": "관리자", "password": "admin1234", "role": "ADMIN"})
-        for rid, (x, y) in zip(ids, STARTS):
+        import json as _json
+        spec_data = _json.loads(spec.read_text(encoding="utf-8"))
+        starts = [tuple(p[:2]) for side in zip(*spec_data["robot_starts"].values()) for p in side] \
+            if spec_data.get("robot_starts") else STARTS
+        for rid, (x, y) in zip(ids, starts):
             spawn(rid, [str(REPO / "build/bin/robot_client"), "--id", rid, "--host", "127.0.0.1", "--port", str(mport),
                         "--x", str(x), "--y", str(y), "--theta", "0", "--map-cache", str(tmp / "cache"), "--seed", "1"],
                   REPO)
         if a.viewer:
             spawn("viewer", [str(REPO / ".venv/bin/python"), "tools/fleet_monitor_qt.py",
-                             str(REPO / "maps/synth3/fms_map.json"), "--host", "127.0.0.1", "--port", str(mport),
+                             str(REPO / spec_data["map"]["dir"] / "fms_map.json"), "--host", "127.0.0.1", "--port", str(mport),
                              "--fms", base], REPO / "viewer")
         print(f"FMS {base}  React {base}/react/  (admin / admin1234)  브로커 {mport}  로그 {logs}", flush=True)
         while all(p.poll() is None for p in procs[:2]):
