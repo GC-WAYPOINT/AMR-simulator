@@ -44,7 +44,10 @@
 .venv/bin/python experiments/runner.py run --scenario experiments/scenarios/smoke-r2.yaml      # 2대 2분
 .venv/bin/python experiments/runner.py run --scenario cond4-r10 --fms http://<FMS>:8000 --key <API 키> --all-seeds
 .venv/bin/python experiments/runner.py run --scenario … --upload [--bucket waypoint-data]       # 끝난 뒤 Cloud Storage
+.venv/bin/python experiments/runner.py run --scenario cond4-r10 --fms http://<FMS>:8000 --monitor http://<FMS>:8000   # 실행 모니터
 ```
+
+- `--monitor URL` (FR-A-19, `run_monitor.py`): 실행을 그 FMS 에 등록하고(API-134) 5초마다 진행률·CPU·실시간 지표(완료·실패·시간당·교착·정체)를 보고한다(API-136). 관리자가 SC-A13(`/react/#/admin/experiments/runs`)에서 중지를 요청하면(API-137) 다음 보고 때 마무리 대기 없이 끝내고 FAILED 로 보고한다. 끝나면 `summary.json` 의 숫자 값을 `experiment_metric` 으로 보낸다. 시나리오가 그 FMS 에 저장돼 있어야 등록되고, 등록·보고가 실패해도 실험은 계속한다. 키는 `--monitor-key`(없으면 `--key`).
 
 - 시나리오의 `site_id`/`map_id` 는 `--spec`(기본 `sites/synth3.json` = 현장 `exp`, 맵 `floor-1`, 시작 자리 10곳)이 등록하는 현장이어야 한다. YAML 은 격리 FMS 의 검증 API(API-139)로 먼저 검사한다 (화면 SC-A12 와 같은 규칙).
 - 미션 주입 `--missions auto|api|jobs`: 스펙에 보관 슬롯이 있고 시나리오에 `inventory` 가 있으면(auto) **미션 요청 API**(FR-U-08, `POST /sites/{site}/missions`)로 넣고 분해·재고 잠금은 FMS 가 한다. 아니면 **게시판 작업 대역**: 유형별로 보관→스테이션(SUPPLY)·스테이션→버퍼(RETRIEVE)·스테이션→보관(RETURN), EXCHANGE 는 두 작업, 보관·버퍼가 없으면 스테이션 사이 운반. `allocator`·`ai` 는 meta 에 기록만 한다 (러너가 경고).
