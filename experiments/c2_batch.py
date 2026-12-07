@@ -16,6 +16,7 @@ import statistics
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -32,6 +33,17 @@ def http(method, path, body=None):
                                  headers={"Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=30) as r:
         return json.load(r)
+
+
+def cancel(job_id):
+    """취소를 요청한다. 이미 끝났거나 취소 중이면(422) 넘어간다."""
+    try:
+        http("POST", f"/api/v1/sites/{SITE}/jobs/{job_id}/cancel", {})
+        return True
+    except urllib.error.HTTPError as exc:
+        if exc.code in (404, 409, 422):
+            return False
+        raise
 
 
 def wait_health(timeout=60):
@@ -52,8 +64,7 @@ def reset_fms(log):
     n = 0
     for j in http("GET", f"/api/v1/sites/{SITE}/jobs"):
         if j["status"] == "pending":
-            http("POST", f"/api/v1/sites/{SITE}/jobs/{j['job_id']}/cancel", {})
-            n += 1
+            n += cancel(j["job_id"])
     subprocess.run(["pkill", "-f", "uvicorn fms_server.main"], check=False)
     time.sleep(3)
     path = FMS_DIR / "fms_server" / "maps" / "traffic.json"
@@ -66,7 +77,15 @@ def reset_fms(log):
     subprocess.Popen([str(FMS_DIR / ".venv/bin/uvicorn"), "fms_server.main:app", "--host", "127.0.0.1", "--port", "8000"],
                      cwd=FMS_DIR, stdout=open(FMS_LOG, "a"), stderr=subprocess.STDOUT, start_new_session=True)
     h = wait_health()
-    log(f"  FMS 정리: pending {n}건 취소, 교통 허가 {len(drop)}개 삭제, 재시작 ({h})")
+    # 재시작하면서 끊긴 작업이 실패 처리되며 만든 재시도 복제 등도 취소한다 (다음 회차로 넘어가지 않게)
+    left = 0
+    for _ in range(3):   # 재시작 직후 끊긴 작업의 실패 처리(재시도 복제)가 조금 늦게 생길 수 있다
+        time.sleep(3)
+        for j in http("GET", f"/api/v1/sites/{SITE}/jobs"):
+            if j["status"] not in ("success", "failed", "canceled", "canceling") and (
+                    str(j.get("robot_id") or "").startswith("AMR-C2") or j.get("retry_of") or j["status"] == "pending"):
+                left += cancel(j["job_id"])
+    log(f"  FMS 정리: pending {n}건 취소, 교통 허가 {len(drop)}개 삭제, 재시작 후 남은 작업 {left}건 취소 ({h})")
 
 
 def zone_names():
@@ -90,7 +109,9 @@ def incidents(deadlocks, names):
         if last and last["robots"] == robots and d["t_min"] - last["end"] <= 1.5:
             last["end"] = d["t_min"]
             last["reports"] += 1
-            last["unresolved"] |= d["kind"].endswith("unresolved")
+            if d["kind"].endswith("unresolved"):
+                last["unresolved"] = True
+                last["reason"] = (d.get("data") or {}).get("detail") or last["reason"]
             if res:
                 last["zone"] = zone_of(res[0], names)
             continue
@@ -183,7 +204,16 @@ def main():
     ap.add_argument("--max-pending", type=int, default=10)
     ap.add_argument("--robots", type=int, default=10)
     ap.add_argument("--viewer", action="store_true")
+    ap.add_argument("--rebuild", help="시험은 돌리지 않고 이 묶음 폴더의 run<N>/summary.json 으로 보고서만 다시 만든다")
     a = ap.parse_args()
+    if a.rebuild:
+        out = Path(a.rebuild)
+        names = zone_names()
+        rows = [write_report(d, int(d.name[3:]), json.loads((d / "summary.json").read_text()), names)
+                for d in sorted(out.glob("run*"), key=lambda d: int(d.name[3:])) if (d / "summary.json").exists()]
+        write_batch_report(out, rows, a.minutes, a.runs)
+        print(f"보고서 {len(rows)}개 다시 만듦: {out / 'batch_report.md'}")
+        return 0
     out = REPO / "logs" / f"c2batch_{time.strftime('%m%d_%H%M%S')}"
     out.mkdir(parents=True)
     batch_log = open(out / "batch.log", "a")

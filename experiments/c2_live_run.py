@@ -47,6 +47,32 @@ CHARGING = {"enabled": True, "opportunity": True, "idle_after": 3, "low": 20, "c
             "min_job_charge": 8}
 
 
+def drain_jobs(fms, robots, extra_ids=(), timeout=60.0, log=print):
+    """시험 로봇의 작업과 이 시험이 낸 작업 중 끝나지 않은 것을 취소하고 끝날 때까지 기다린다.
+    로봇을 끄기 전에 해야 한다: 진행 중 작업이 로봇 끊김으로 실패하면 FMS 가 재시도 복제나 적재 후 하차(DROP_ONLY)
+    작업을 만들어 다음 시험의 로봇에 먼저 배정한다 (측정이 오염된다)."""
+    terminal = ("success", "failed", "canceled")
+    extra = set(extra_ids)
+    asked = set()
+    end = time.time() + timeout
+    while True:
+        live = [j for j in fms.get(f"/sites/{SITE}/jobs")
+                if j["status"] not in terminal and (j.get("robot_id") in robots or j["job_id"] in extra)]
+        if not live:
+            return 0
+        if time.time() > end:
+            log(f"  작업 정리 시간 초과: 남은 {len(live)}건 {[j['job_id'] for j in live]}")
+            return len(live)
+        for j in live:
+            if j["job_id"] not in asked and j["status"] != "canceling":
+                try:
+                    fms.post(f"/sites/{SITE}/jobs/{j['job_id']}/cancel", {})
+                except Exception as exc:
+                    log(f"  취소 실패 {j['job_id']}: {exc}")
+                asked.add(j["job_id"])
+        time.sleep(1)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--fms", default="http://127.0.0.1:8000")
@@ -125,6 +151,12 @@ def main():
         else:
             print("맵 동기화 안 된 로봇:", [r for r in robots if not (rs.get(r) or {}).get("map_synced")])
             return 1
+        # 이전 시험에서 넘어온 작업(재시도 복제, 적재 후 하차 등)이 이 로봇들에 붙어 있으면 먼저 정리한다
+        left = [j["job_id"] for j in fms.get(f"/sites/{SITE}/jobs")
+                if j["status"] not in TERMINAL and (j.get("robot_id") in robots or j.get("retry_of"))]
+        if left:
+            print(f"  이전 시험의 남은 작업 {len(left)}건 취소: {left}", flush=True)
+            drain_jobs(fms, robots, left)
         print("로봇 모두 맵 동기화 완료. 시험 시작", flush=True)
 
         mine: dict[str, dict] = {}                # 내가 낸 job_id -> 기록
@@ -214,6 +246,11 @@ def main():
     except KeyboardInterrupt:
         print("중단", flush=True)
     finally:
+        try:   # 로봇을 끄기 전에 작업을 끝내 둔다 (다음 시험으로 넘어가지 않게)
+            n = drain_jobs(fms, robots, [k for k in locals().get("mine", {})], log=lambda m: print(m, flush=True))
+            print(f"작업 정리 완료 (남은 {n}건)", flush=True)
+        except Exception as exc:
+            print(f"작업 정리 실패: {exc}", flush=True)
         stop_all()
         print(f"로그 {logs}", flush=True)
     return 0
