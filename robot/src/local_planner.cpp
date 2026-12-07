@@ -169,7 +169,7 @@ std::optional<std::vector<LpPoint>> LocalPlanner::detour(
         for (size_t k = 0; k < s.vertex_arc.size() && !next; ++k)
             if (s.vertex_arc[k] > s.arc[cand] + 1e-6) next = &nominal[s.seg + 1 + k];
         if (next) {
-            const auto& grid = static_planning_grid(map, robot_width + (smooth ? 2 * smooth->extra_clearance : 0.0));
+            const auto& grid = static_wall_grid(map, robot_width, robot_length, smooth ? smooth->extra_clearance : 0.0);
             const int w = map.metadata.width_px, h = map.metadata.height_px;
             auto sees = [&](LpPoint a, LpPoint b) {
                 double len = std::hypot(b.first - a.first, b.second - a.second);
@@ -189,7 +189,7 @@ std::optional<std::vector<LpPoint>> LocalPlanner::detour(
 
     if (smooth) {
         // 곡선은 smooth_path 처럼 A* 팽창보다 extra_clearance 만큼 더 넉넉한 벽 여유를 요구한다 (좁은 복도 모퉁이에서 추종 오차로 벽을 스치지 않게)
-        const auto& grid = static_planning_grid(map, robot_width + 2 * smooth->extra_clearance);
+        const auto& grid = static_wall_grid(map, robot_width, robot_length, smooth->extra_clearance);
         const int w = map.metadata.width_px, h = map.metadata.height_px;
         auto free_at = [&](double x, double y) {
             auto [px, py] = map.world_to_pixel(x, y);
@@ -210,7 +210,7 @@ std::optional<std::vector<LpPoint>> LocalPlanner::rejoin(
     size_t idx = std::min(s.pts.size() - 1, (size_t)std::ceil(config.rejoin_ahead / config.sample_step));
     LpPoint target = s.pts[idx];
 
-    const auto& grid = static_planning_grid(map, robot_width);
+    const auto& grid = static_wall_grid(map, robot_width, robot_length);
     const int w = map.metadata.width_px, h = map.metadata.height_px;
     auto free_at = [&](double x, double y) {
         auto [px, py] = map.world_to_pixel(x, y);
@@ -227,7 +227,7 @@ std::optional<std::vector<LpPoint>> LocalPlanner::rejoin(
     std::vector<LpPoint> path = {pos, target};
     append_tail(path, nominal, s, s.arc[idx]);
     if (smooth) {
-        const auto& wide = static_planning_grid(map, robot_width + 2 * smooth->extra_clearance);  // 곡선은 벽 여유를 더 둔다 (detour 와 같다)
+        const auto& wide = static_wall_grid(map, robot_width, robot_length, smooth->extra_clearance);  // 곡선은 벽 여유를 더 둔다 (detour 와 같다)
         auto free_wide = [&](double x, double y) {
             auto [px, py] = map.world_to_pixel(x, y);
             return px >= 0 && px < w && py >= 0 && py < h && wide[(size_t)py * w + px] == 2

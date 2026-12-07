@@ -258,13 +258,38 @@ std::optional<std::vector<Px>> astar(Px start, Px goal, const std::vector<uint8_
 // 정적 팽창 + 동적 장애물 + 허가 없는 점유/작업 전용 구역을 반영한 계획용 grid (2 = 주행 가능)
 // escape: 열리지 않은 작업 전용 구역의 여유 띠에 살짝 걸친 출발점. 빠져나올 수 있게 그 주변 0.2 m 를 연다
 // (장애물, 점유 존, 구역 본체는 계속 막는다).
+// 정적 벽 팽창 반지름: 로봇 외접원 + 10 cm. 직사각형 몸체가 코너를 돌 때 모서리가 벽에 닿지 않게 한다.
+// robot_width 인자가 zone_width 보다 큰 만큼(곡선화의 extra_clearance)은 그대로 더 얹는다.
+constexpr double kWallClearance = 0.10;
+double wall_inflation_radius(double zone_width, double robot_length, double extra = 0.0) {
+    return std::hypot(zone_width, robot_length) / 2 + kWallClearance + extra;
+}
+
 std::vector<uint8_t> planning_grid(const MapModel& map_model, double robot_width,
                                    const std::vector<std::tuple<double, double, double, double>>* dynamic_obstacles,
                                    const std::vector<std::string>& allowed, double zone_width, double robot_length,
-                                   const std::pair<double, double>* escape = nullptr) {
-    int radius_px = (int)std::ceil((robot_width / 2) / map_model.metadata.resolution);
+                                   const std::pair<double, double>* escape = nullptr,
+                                   const std::vector<std::pair<double, double>>* ends = nullptr, double inflate_m = -1.0) {
+    const double res = map_model.metadata.resolution;
+    const double radius_m = inflate_m >= 0 ? inflate_m : wall_inflation_radius(zone_width, robot_length, (robot_width - zone_width) / 2);
+    int radius_px = (int)std::ceil(radius_m / res);
     std::vector<uint8_t> inflated = get_inflated_grid(map_model, radius_px);
     int w = map_model.metadata.width_px, h = map_model.metadata.height_px;
+    if (ends && !ends->empty() && radius_m > zone_width / 2 + 1e-9) {
+        // 출발·도착점이 벽에서 가까워도 드나들 수 있게, 두 점 0.6 m 안은 예전 반폭 팽창 기준으로 연다
+        // (동적 장애물과 구역은 아래에서 다시 막는다).
+        const auto& narrow = get_inflated_grid(map_model, (int)std::ceil((zone_width / 2) / res));
+        inflated = inflated;  // 사본 (캐시를 건드리지 않는다)
+        const int rr = (int)std::ceil(0.6 / res);
+        for (const auto& e : *ends) {
+            const auto c = map_model.world_to_pixel(e.first, e.second);
+            for (int dy = -rr; dy <= rr; ++dy) for (int dx = -rr; dx <= rr; ++dx) {
+                const int x = c.first + dx, y = c.second + dy;
+                if (dx * dx + dy * dy > rr * rr || x < 0 || x >= w || y < 0 || y >= h) continue;
+                if (narrow[(size_t)y * w + x] == 2) inflated[(size_t)y * w + x] = 2;
+            }
+        }
+    }
     if (dynamic_obstacles && !dynamic_obstacles->empty())
         inflated = apply_dynamic_obstacles(map_model, inflated, w, h, *dynamic_obstacles, robot_width);
     std::vector<std::pair<size_t, std::pair<int, int>>> reopen;  // 구역을 막기 전에 비어 있던 출발점 주변 칸
@@ -313,16 +338,12 @@ std::vector<std::pair<double, double>> plan_path(
     auto goal_px = map_model.world_to_pixel(goal.first, goal.second);
     if (start_px == goal_px) return {goal};
 
-    std::vector<uint8_t> inflated = planning_grid(map_model, robot_width, dynamic_obstacles, allowed, robot_width, robot_length, &start);
     const int w = map_model.metadata.width_px, h = map_model.metadata.height_px;
-    auto drivable = [&](int px, int py) {
-        return px >= 0 && px < w && py >= 0 && py < h && inflated[(size_t)py * w + px] == 2;
-    };
-    if (!drivable(start_px.first, start_px.second) || !drivable(goal_px.first, goal_px.second)) {
-        inflated[(size_t)start_px.second * w + start_px.first] = 2;
-        inflated[(size_t)goal_px.second * w + goal_px.first] = 2;
-    }
-
+    const std::vector<std::pair<double, double>> ends = {start, goal};
+    // 벽 여유: 외접원 + 10 cm. 그 여유로는 길이 없는 좁은 구간이면 외접원, 마지막으로 반폭까지 줄여 다시 찾는다.
+    const double levels[] = {-1.0, std::hypot(robot_width, robot_length) / 2, robot_width / 2};
+    std::vector<uint8_t> inflated;
+    std::optional<std::vector<std::pair<int, int>>> path_px;
     const double res = map_model.metadata.resolution;
     const bool centered = clearance && centering && centering->enabled && centering->weight > 0
                           && centering->reach > 0;
@@ -333,7 +354,19 @@ std::vector<std::pair<double, double>> plan_path(
         double gap = 1.0 - d / reach_px;
         return 1.0 + centering->weight * gap * gap;
     };
-    auto path_px = astar(start_px, goal_px, inflated, w, h, centered ? &factor : nullptr);
+    for (double level : levels) {
+        inflated = planning_grid(map_model, robot_width, dynamic_obstacles, allowed, robot_width, robot_length, &start, &ends, level);
+        auto drivable = [&](int px, int py) {
+            return px >= 0 && px < w && py >= 0 && py < h && inflated[(size_t)py * w + px] == 2;
+        };
+        if (!drivable(start_px.first, start_px.second) || !drivable(goal_px.first, goal_px.second)) {
+            inflated[(size_t)start_px.second * w + start_px.first] = 2;
+            inflated[(size_t)goal_px.second * w + goal_px.first] = 2;
+        }
+        path_px = astar(start_px, goal_px, inflated, w, h, centered ? &factor : nullptr);
+        if (path_px) break;
+    }
+
     if (!path_px)
         throw PlanningError("no path found (blocked, or every corridor is narrower than the robot)");
 
@@ -351,6 +384,11 @@ const std::vector<uint8_t>& static_planning_grid(const MapModel& map_model, doub
     return get_inflated_grid(map_model, radius_px);
 }
 
+const std::vector<uint8_t>& static_wall_grid(const MapModel& map_model, double robot_width, double robot_length, double extra) {
+    int radius_px = (int)std::ceil(wall_inflation_radius(robot_width, robot_length, extra) / map_model.metadata.resolution);
+    return get_inflated_grid(map_model, radius_px);
+}
+
 std::vector<std::pair<double, double>> plan_path_window(
     const MapModel& map_model, std::pair<double, double> start, std::pair<double, double> goal,
     std::pair<double, double> center, double radius_m, double robot_width, double robot_length,
@@ -360,7 +398,8 @@ std::vector<std::pair<double, double>> plan_path_window(
     const auto& allowed = allowed_zone_ids ? *allowed_zone_ids : empty;
     const double res = map_model.metadata.resolution;
     const int W = map_model.metadata.width_px, H = map_model.metadata.height_px;
-    const auto& full = static_planning_grid(map_model, robot_width);
+    const auto& full = static_wall_grid(map_model, robot_width, robot_length);
+    const auto& narrow_full = static_planning_grid(map_model, robot_width);   // 예전 반폭 팽창: 출발점 주변을 열 때만 쓴다
 
     auto c_px = map_model.world_to_pixel(center.first, center.second);
     const int r_px = (int)std::ceil(radius_m / res);
@@ -393,7 +432,7 @@ std::vector<std::pair<double, double>> plan_path_window(
             int x = s.first + dx, y = s.second + dy;
             if (dx * dx + dy * dy > rr * rr || x < 0 || x >= ww || y < 0 || y >= hh) continue;
             const auto p = map_model.pixel_to_world(x + x0, y + y0);
-            if (full[(size_t)(y + y0) * W + (x + x0)] == 2 && !map_model.zone_blocked(p.first, p.second, 0.0, 0.0, allowed))
+            if (narrow_full[(size_t)(y + y0) * W + (x + x0)] == 2 && !map_model.zone_blocked(p.first, p.second, 0.0, 0.0, allowed))
                 grid[(size_t)y * ww + x] = 2;
         }
     }

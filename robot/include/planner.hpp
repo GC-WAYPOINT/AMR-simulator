@@ -65,6 +65,10 @@ std::vector<uint8_t> inflate_grid(const std::vector<uint8_t>& grid, int w, int h
 // 정적 팽창 grid (2 = 주행 가능, 복사 없음, 점유/작업 전용 구역과 동적 장애물 미반영). 맵당 로봇 반폭별로 캐시된다.
 const std::vector<uint8_t>& static_planning_grid(const MapModel& map_model, double robot_width);
 
+// 벽 팽창 grid: 로봇 외접원 반지름 + 10 cm (+ extra). 직사각형 몸체가 코너를 돌 때 모서리가 벽에 닿지 않게 한다.
+// plan_path·smooth_path·로컬 우회가 모두 이 기준을 쓴다. extra 는 곡선화가 더 요구하는 벽 여유(SmoothParams::extra_clearance).
+const std::vector<uint8_t>& static_wall_grid(const MapModel& map_model, double robot_width, double robot_length, double extra = 0.0);
+
 // 로컬 계획: center 반경 radius_m 의 창만 잘라 (정적 팽창 + 감지된 장애물 사각형[+반폭] + 허가 없는 구역) A* 를 돈다.
 // obstacles: world 좌표 사각형 (x, y 중심, width, height). start/goal 은 창 안이어야 하고, 길이 없으면 PlanningError.
 std::vector<std::pair<double, double>> plan_path_window(

@@ -1022,7 +1022,7 @@ std::vector<std::pair<double, double>> OrderExecutor::plan_segment_path(
         const auto& allowed = leg_allowed_;
         if ((centerline.enabled || path_refine.enabled) && !clearance_) clearance_ = std::make_unique<ClearanceField>(*map);
         // 로컬 우회의 곡선화가 쓰는 넓은 팽창 grid 를 미리 만들어 둔다 (캐시됨. 큰 맵에서 첫 우회 tick 이 1 초 넘게 멈추지 않게)
-        if (smooth_enabled) static_planning_grid(*map, robot_width + 2 * smooth.extra_clearance);
+        if (smooth_enabled) static_wall_grid(*map, robot_width, robot_length, smooth.extra_clearance);
         // 복도 중앙 주행은 동적 장애물 회피 경로에도 쓴다 (장애물은 grid 에서 막히고, 거리 장은 벽 기준 선호만 준다).
         auto seg = plan_path(*map, start, target, robot_width, robot_length, dynamic_obstacles, &allowed,
                              clearance_.get(), &centerline);

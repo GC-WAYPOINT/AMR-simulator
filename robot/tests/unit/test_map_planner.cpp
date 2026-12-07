@@ -142,7 +142,29 @@ TEST(plan_path_reaches_goal_on_free_cells) {
         all_along(pts, 0.05, [&](double x, double y) { best = std::min(best, field.dist_px(x, y)); return true; });
         return best;
     };
-    CHECK(min_clearance(centered) >= min_clearance(shortest));
+    // 출발·도착점 주변의 열린 칸 때문에 두 경로의 최소 여유가 1 px 안쪽으로 달라질 수 있다
+    CHECK(min_clearance(centered) >= min_clearance(shortest) - 1.0);
+}
+
+TEST(plan_path_keeps_circumscribed_circle_from_walls) {
+    // 직사각형 로봇은 외접원 + 10 cm 만큼 벽에서 떨어져 다녀야 코너를 돌 때 모서리가 벽에 닿지 않는다.
+    // 그 여유로는 길이 없는 좁은 맵(이 시험 맵의 복도)이면 외접원 반지름까지 줄여 찾는다. 예전 반폭(약 8 px)보다는 멀다.
+    // (출발·도착점 0.6 m 안은 예전 반폭 기준으로 연다)
+    const MapModel& m = loop_map();
+    const Pt start{1.0, 1.0}, goal{19.0, 12.0};
+    ClearanceField field(m);
+    CenterlineParams off;
+    off.enabled = false;
+    const double rw = 0.5, rl = 0.7, res = m.metadata.resolution;
+    const double need_px = std::hypot(rw, rl) / 2 / res - 1.0;   // 외접원 반지름 (칸 하나 오차)
+    auto path = with_start(start, plan_path(m, start, goal, rw, rl, nullptr, nullptr, &field, &off));
+    double best = 1e9;
+    all_along(path, 0.05, [&](double x, double y) {
+        if (std::hypot(x - start.first, y - start.second) > 0.7 && std::hypot(x - goal.first, y - goal.second) > 0.7)
+            best = std::min(best, field.dist_px(x, y));
+        return true;
+    });
+    CHECK(best >= need_px);
 }
 
 TEST(plan_path_errors) {
