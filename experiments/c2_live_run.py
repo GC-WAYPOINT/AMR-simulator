@@ -59,12 +59,13 @@ def main():
     ap.add_argument("--max-pending", type=int, default=10, help="pending 이 이만큼이면 오더를 내지 않는다")
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--viewer", action="store_true")
+    ap.add_argument("--logs", help="기록 폴더 (없으면 logs/c2live_<시각>)")
     a = ap.parse_args()
 
     fms = Fms(a.fms)
     rng = random.Random(a.seed)
-    logs = REPO / "logs" / f"c2live_{time.strftime('%m%d_%H%M%S')}"
-    logs.mkdir(parents=True)
+    logs = Path(a.logs) if a.logs else REPO / "logs" / f"c2live_{time.strftime('%m%d_%H%M%S')}"
+    logs.mkdir(parents=True, exist_ok=True)
     tmp = Path(tempfile.mkdtemp(prefix="c2live_"))
     procs: list[subprocess.Popen] = []
 
@@ -128,12 +129,15 @@ def main():
 
         mine: dict[str, dict] = {}                # 내가 낸 job_id -> 기록
         t0 = time.time()
+        err_log, dead_log = [], []
         next_order = t0
         last_print = t0
         cap_hit = 0
         errors = Counter()
         err_seen: dict[str, float] = {}
-        events_after = 0
+        # 이전 시험의 이벤트가 FMS 에 남아 있으므로 지금까지의 마지막 번호부터 읽는다 (옛 교착이 섞이지 않게)
+        last = fms.get(f"/events?site={SITE}&limit=1")["events"]
+        events_after = max((e["id"] for e in last), default=0)
         ev_count = Counter()
         while time.time() - t0 < a.minutes * 60:
             now = time.time()
@@ -163,6 +167,10 @@ def main():
                 if st == "ERROR" and rid not in err_seen:
                     err_seen[rid] = now
                     errors[rid] += 1
+                    pose = (r.get("state") or {}).get("pose") or {}
+                    err_log.append({"t_min": round((now - t0) / 60, 1), "robot": rid,
+                                    "x": round(pose.get("x", 0), 2), "y": round(pose.get("y", 0), 2),
+                                    "errors": (r.get("state") or {}).get("errors")})
                     print(f"  !! {rid} ERROR {(r.get('state') or {}).get('error') or ''}", flush=True)
                 elif st != "ERROR":
                     err_seen.pop(rid, None)
@@ -171,6 +179,8 @@ def main():
                 for e in sorted(evs, key=lambda e: e["id"]):
                     events_after = max(events_after, e["id"])
                     ev_count[e["kind"]] += 1
+                    if e["kind"].startswith("traffic.deadlock"):
+                        dead_log.append({"t_min": round((e["ts"] - t0) / 60, 1), "kind": e["kind"], "data": e.get("data")})
                     if e["kind"] in ("traffic.deadlock", "traffic.collision_risk"):
                         print(f"  !! {e['kind']} {e.get('robot_id') or ''} {e.get('detail') or ''}"[:160], flush=True)
             except Exception:
@@ -190,7 +200,15 @@ def main():
                    "lead_time_s": {"median": round(dur[len(dur) // 2], 1) if dur else None,
                                    "p90": round(dur[int(len(dur) * 0.9)], 1) if dur else None},
                    "per_robot_done": dict(per_robot), "robot_errors": dict(errors),
-                   "events": {k: v for k, v in ev_count.items() if k.startswith(("traffic", "charge"))}}
+                   "events": {k: v for k, v in ev_count.items() if k.startswith(("traffic", "charge"))},
+                   "started_at": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(t0)),
+                   "ended_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+                   "settings": {"robots": a.robots, "interval_s": a.interval, "max_pending": a.max_pending,
+                                "seed": a.seed, "pick_s": PICK_S, "drop_s": DROP_S, "charging": CHARGING,
+                                "robot_args": ROBOT_ARGS},
+                   "errors_detail": err_log, "deadlocks": dead_log,
+                   "jobs": [{"job_id": k, **{kk: (round(vv, 1) if isinstance(vv, float) else vv) for kk, vv in v.items()}}
+                            for k, v in mine.items()]}
         (logs / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2))
         print("\n== 결과 ==\n" + json.dumps(summary, ensure_ascii=False, indent=2), flush=True)
     except KeyboardInterrupt:

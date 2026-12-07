@@ -1,0 +1,229 @@
+#!/usr/bin/env python3
+"""cleanroom2 연속 운전 시험을 여러 회 돌리고 회차마다 보고서(report.md)와 기록(summary.json, 로봇·FMS 로그)을 남긴다.
+
+    .venv/bin/python experiments/c2_batch.py --runs 8 --minutes 60 [--viewer]
+
+명령은 리포 루트(AMR-simulator)에서 실행한다. 실제 FMS(8000)·브로커(1883)를 쓴다 (c2_live_run.py 와 같다).
+회차 사이에 FMS 를 정리한다: 남은 pending 작업 취소 -> FMS 정지 -> traffic.json 에서 시험 로봇(AMR-C2xx) 허가 삭제 -> FMS 재시작.
+조건은 회차마다 같고(로봇 10대, 15 초마다 오더, pending 상한 10) seed 만 회차 번호로 바꾼다 (오더 순서만 다르다).
+결과: logs/c2batch_<시각>/run<N>/{report.md, summary.json, 로봇 로그}, logs/c2batch_<시각>/batch_report.md (전체 비교).
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import statistics
+import subprocess
+import sys
+import time
+import urllib.request
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+FMS_DIR = REPO.parent / "AMR-fms"
+FMS_URL = "http://127.0.0.1:8000"
+SITE = "learn_vendor"
+MAP_ID = "1fc66b00-525b-4a3c-836b-b13d318cacbc"
+FMS_LOG = Path("/private/tmp/claude-501/s/919011373318/scratchpad/fms_8000.log")
+
+
+def http(method, path, body=None):
+    req = urllib.request.Request(FMS_URL + path, data=None if body is None else json.dumps(body).encode(), method=method,
+                                 headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        return json.load(r)
+
+
+def wait_health(timeout=60):
+    end = time.time() + timeout
+    while time.time() < end:
+        try:
+            h = http("GET", "/health")
+            if h.get("mqtt_connected"):
+                return h
+        except Exception:
+            pass
+        time.sleep(1)
+    raise SystemExit("FMS 가 뜨지 않거나 MQTT 에 연결되지 않았다")
+
+
+def reset_fms(log):
+    """남은 작업 취소, 시험 로봇 교통 허가 삭제, FMS 재시작."""
+    n = 0
+    for j in http("GET", f"/api/v1/sites/{SITE}/jobs"):
+        if j["status"] == "pending":
+            http("POST", f"/api/v1/sites/{SITE}/jobs/{j['job_id']}/cancel", {})
+            n += 1
+    subprocess.run(["pkill", "-f", "uvicorn fms_server.main"], check=False)
+    time.sleep(3)
+    path = FMS_DIR / "fms_server" / "maps" / "traffic.json"
+    data = json.loads(path.read_text())
+    leases = data.get("leases", {})
+    drop = [k for k, v in leases.items() if str(v.get("robot", "")).startswith("AMR-C2")]
+    for k in drop:
+        del leases[k]
+    path.write_text(json.dumps(data, ensure_ascii=False))
+    subprocess.Popen([str(FMS_DIR / ".venv/bin/uvicorn"), "fms_server.main:app", "--host", "127.0.0.1", "--port", "8000"],
+                     cwd=FMS_DIR, stdout=open(FMS_LOG, "a"), stderr=subprocess.STDOUT, start_new_session=True)
+    h = wait_health()
+    log(f"  FMS 정리: pending {n}건 취소, 교통 허가 {len(drop)}개 삭제, 재시작 ({h})")
+
+
+def zone_names():
+    maps = http("GET", f"/api/v1/sites/{SITE}/maps")
+    ver = next(m["active_version"] for m in maps if m["map_id"] == MAP_ID)
+    ann = json.loads((FMS_DIR / "fms_server/maps/sites" / SITE / "maps" / MAP_ID / ver / "annotations.json").read_text())
+    return {z["zone_id"]: z["name"] for z in ann["zones"]}
+
+
+def zone_of(resource, names):
+    return next((n for zid, n in names.items() if zid in resource), resource.rsplit(":", 2)[-2] if ":" in resource else resource)
+
+
+def incidents(deadlocks, names):
+    """같은 로봇 묶음이 이어서 보고된 교착을 한 건으로 묶는다 (FMS 는 풀릴 때까지 약 30 초마다 다시 기록한다)."""
+    out = []
+    for d in sorted(deadlocks, key=lambda d: d["t_min"]):
+        robots = tuple(sorted((d.get("data") or {}).get("robots") or []))
+        res = (d.get("data") or {}).get("resources") or []
+        last = out[-1] if out else None
+        if last and last["robots"] == robots and d["t_min"] - last["end"] <= 1.5:
+            last["end"] = d["t_min"]
+            last["reports"] += 1
+            last["unresolved"] |= d["kind"].endswith("unresolved")
+            if res:
+                last["zone"] = zone_of(res[0], names)
+            continue
+        out.append({"start": d["t_min"], "end": d["t_min"], "robots": robots, "reports": 1,
+                    "unresolved": d["kind"].endswith("unresolved"),
+                    "zone": zone_of(res[0], names) if res else "?",
+                    "reason": (d.get("data") or {}).get("detail")})
+    return out
+
+
+def write_report(run_dir: Path, n: int, s: dict, names) -> dict:
+    st = s["status"]
+    inc = incidents(s.get("deadlocks", []), names)
+    unresolved = [i for i in inc if i["unresolved"]]
+    done = sorted(s.get("per_robot_done", {}).items())
+    robots = [f"AMR-C2{i:02d}" for i in range(1, s["settings"]["robots"] + 1)]
+    lines = [
+        f"# cleanroom2 연속 운전 시험 {n}회차",
+        "",
+        f"- 기간: {s['started_at']} ~ {s['ended_at']} ({s['minutes']:.0f}분)",
+        f"- 조건: 로봇 {s['settings']['robots']}대, {s['settings']['interval_s']:.0f}초마다 오더, pending 상한 "
+        f"{s['settings']['max_pending']}, seed {s['settings']['seed']}, 상·하차 대기 {s['settings']['pick_s']}초",
+        f"- 충전 정책: {json.dumps(s['settings']['charging'], ensure_ascii=False)}",
+        "",
+        "## 결과",
+        "",
+        "| 항목 | 값 |",
+        "|---|---|",
+        f"| 생성한 오더 | {s['created']}건 (pending 상한으로 생성 보류 {s['cap_hit']}회) |",
+        f"| 완료 | {st.get('success', 0)}건 (시간당 {s['completed_per_hour']}건) |",
+        f"| 끝날 때 진행 중 / pending | {st.get('working', 0) + st.get('assigned', 0)}건 / {st.get('pending', 0)}건 |",
+        f"| 실패 / 취소 | {st.get('failed', 0)}건 / {st.get('canceled', 0)}건 |",
+        f"| 완료 오더 소요 시간 | " + (f"중앙값 {s['lead_time_s']['median']}초, 상위 10% {s['lead_time_s']['p90']}초 |"
+                                   if s['lead_time_s']['median'] is not None else "완료 없음 |"),
+        f"| 로봇 충돌·오류 | {len(s.get('errors_detail', []))}건 |",
+        f"| 교착 | {len(inc)}건 (FMS 보고 {sum(i['reports'] for i in inc)}회), 그중 회피 실패 {len(unresolved)}건 |",
+        "",
+        "## 로봇별 완료",
+        "",
+        "| 로봇 | 완료 |",
+        "|---|---|",
+        *[f"| {r} | {dict(done).get(r, 0)} |" for r in robots],
+        "",
+    ]
+    if s.get("errors_detail"):
+        lines += ["## 로봇 오류", "", "| 시점(분) | 로봇 | 위치 | 내용 |", "|---|---|---|---|"]
+        for e in s["errors_detail"]:
+            desc = "; ".join(x.get("description", "") for x in (e.get("errors") or [])) or "-"
+            lines.append(f"| {e['t_min']} | {e['robot']} | ({e['x']}, {e['y']}) | {desc} |")
+        lines.append("")
+    if inc:
+        lines += ["## 교착", "", "| 시작(분) | 끝(분) | 장소 | 로봇 | 회피 실패 |", "|---|---|---|---|---|"]
+        for i in inc:
+            lines.append(f"| {i['start']} | {i['end']} | {i['zone']} | {', '.join(i['robots'])} | "
+                         f"{'예 (' + (i['reason'] or '') + ')' if i['unresolved'] else '아니오'} |")
+        lines.append("")
+    ev = s.get("events", {})
+    lines += ["## 교통 이벤트 수", "", ", ".join(f"`{k}` {v}" for k, v in sorted(ev.items())) or "-", "",
+              "## 기록", "", "- `summary.json`: 결과·설정·오더별 기록", "- `AMR-C2xx.log`: 로봇 로그", ""]
+    (run_dir / "report.md").write_text("\n".join(lines))
+    return {"run": n, "seed": s["settings"]["seed"], "started": s["started_at"], "created": s["created"],
+            "done": st.get("success", 0), "per_hour": s["completed_per_hour"], "median": s["lead_time_s"]["median"],
+            "p90": s["lead_time_s"]["p90"], "errors": len(s.get("errors_detail", [])), "deadlocks": len(inc),
+            "unresolved": len(unresolved), "zero_robots": [r for r in robots if dict(done).get(r, 0) == 0]}
+
+
+def write_batch_report(out: Path, rows, minutes, runs):
+    lines = [f"# cleanroom2 연속 운전 시험 묶음 ({len(rows)}/{runs}회, 회당 {minutes:.0f}분)", "",
+             "| 회차 | seed | 시작 | 생성 | 완료 | 시간당 | 소요 중앙값(초) | 소요 상위10%(초) | 충돌·오류 | 교착 | 회피 실패 | 완료 0건 로봇 |",
+             "|---|---|---|---|---|---|---|---|---|---|---|---|"]
+    for r in rows:
+        lines.append(f"| {r['run']} | {r['seed']} | {r['started']} | {r['created']} | {r['done']} | {r['per_hour']} | "
+                     f"{r['median']} | {r['p90']} | {r['errors']} | {r['deadlocks']} | {r['unresolved']} | "
+                     f"{', '.join(r['zero_robots']) or '-'} |")
+    if rows:
+        ph = [r["per_hour"] for r in rows]
+        lines += ["", f"- 시간당 완료: 평균 {statistics.mean(ph):.1f}건, 최소 {min(ph)}건, 최대 {max(ph)}건"
+                  + (f", 표준편차 {statistics.stdev(ph):.1f}" if len(ph) > 1 else ""),
+                  f"- 충돌·오류 합계 {sum(r['errors'] for r in rows)}건, 교착 합계 {sum(r['deadlocks'] for r in rows)}건 "
+                  f"(회피 실패 {sum(r['unresolved'] for r in rows)}건)",
+                  "- 회차별 상세는 run<N>/report.md"]
+    (out / "batch_report.md").write_text("\n".join(lines) + "\n")
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--runs", type=int, default=8)
+    ap.add_argument("--minutes", type=float, default=60)
+    ap.add_argument("--interval", type=float, default=15)
+    ap.add_argument("--max-pending", type=int, default=10)
+    ap.add_argument("--robots", type=int, default=10)
+    ap.add_argument("--viewer", action="store_true")
+    a = ap.parse_args()
+    out = REPO / "logs" / f"c2batch_{time.strftime('%m%d_%H%M%S')}"
+    out.mkdir(parents=True)
+    batch_log = open(out / "batch.log", "a")
+
+    def log(msg):
+        line = f"{time.strftime('%H:%M:%S')} {msg}"
+        print(line, flush=True)
+        batch_log.write(line + "\n")
+        batch_log.flush()
+
+    log(f"묶음 시작: {a.runs}회 x {a.minutes:.0f}분, 기록 {out}")
+    rows = []
+    for n in range(1, a.runs + 1):
+        run_dir = out / f"run{n}"
+        log(f"== {n}회차 준비")
+        reset_fms(log)
+        log(f"== {n}회차 시작 (seed {n})")
+        cmd = [str(REPO / ".venv/bin/python"), "-u", str(REPO / "experiments/c2_live_run.py"), "--robots", str(a.robots),
+               "--minutes", str(a.minutes), "--interval", str(a.interval), "--max-pending", str(a.max_pending),
+               "--seed", str(n), "--logs", str(run_dir)] + (["--viewer"] if a.viewer else [])
+        with open(out / f"run{n}.console.log", "w") as console:
+            proc = subprocess.Popen(cmd, cwd=REPO, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            for line in proc.stdout:
+                console.write(line)
+                console.flush()
+                if line.startswith("[") or "!!" in line or "시험 시작" in line or "Traceback" in line:
+                    log(f"  [{n}회차] {line.rstrip()}")
+            proc.wait()
+        summary = run_dir / "summary.json"
+        if not summary.exists():
+            log(f"== {n}회차 결과 없음 (종료 코드 {proc.returncode}). run{n}.console.log 확인")
+            continue
+        row = write_report(run_dir, n, json.loads(summary.read_text()), zone_names())
+        rows.append(row)
+        write_batch_report(out, rows, a.minutes, a.runs)
+        log(f"== {n}회차 끝: 완료 {row['done']}건 (시간당 {row['per_hour']}), 충돌·오류 {row['errors']}, "
+            f"교착 {row['deadlocks']} (회피 실패 {row['unresolved']}). 보고서 {run_dir / 'report.md'}")
+    log(f"묶음 끝: {out / 'batch_report.md'}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
