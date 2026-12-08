@@ -104,3 +104,41 @@ TEST(no_backoff_into_robot_behind) {
     run(ex, {peer(1.73, 1.0, M_PI), behind}, 1.0);
     CHECK(ex.build_state(1, 0.0).pose.x >= 0.95);
 }
+
+TEST(yield_head_on_higher_id_retreats_along_trail) {
+    auto exp = make_exec();
+    auto& ex = *exp;
+    Order o = forward_order();
+    o.nodes[0].position = Pose{9.0, 1.0, 0.0};
+    CHECK(ex.accept_order(o));
+    run(ex, {}, 4.0);                                   // 빈 길을 달려 지나온 길(trail)을 남긴다
+    const double x0 = ex.build_state(1, 0.0).pose.x;
+    CHECK(x0 > 2.0);
+    PeerRobot p = peer(x0 + 3.0, 1.0, M_PI);            // 마주 보고 선 로봇 (AMR-P < AMR-T: 내가 양보한다)
+    run(ex, {p}, 4.0);
+    const double held = ex.build_state(2, 0.0).pose.x;  // 막혀서 섰다
+    run(ex, {p}, 12.0);                                 // 6 초 넘게 막히면 지나온 길로 물러난다
+    const State s = ex.build_state(3, 0.0);
+    CHECK(s.pose.x < held - 1.0);
+    CHECK(s.errors.empty());
+    run(ex, {}, 25.0);                                  // 상대가 사라지면 다시 계획해 목적지까지 간다
+    const State done = ex.build_state(4, 0.0);
+    CHECK(std::abs(done.pose.x - 9.0) < 0.1);
+    CHECK(!done.order_id || done.order_id->empty() || done.state == RobotState::IDLE);
+}
+
+TEST(yield_lower_id_waits_in_place) {
+    auto ex = std::make_unique<OrderExecutor>("AMR-A", 1.0, 1.0, 0.0, 1.0, 0.5, BatterySim(80.0), nullptr, 0.5, 0.7,
+                                              DynamicObstacleField(), 3.0);
+    ex->force_relocalize(1.0, 1.0, 0.0);
+    Order o = forward_order();
+    o.nodes[0].position = Pose{9.0, 1.0, 0.0};
+    CHECK(ex->accept_order(o));
+    run(*ex, {}, 4.0);
+    const double x0 = ex->build_state(1, 0.0).pose.x;
+    PeerRobot p = peer(x0 + 3.0, 1.0, M_PI);            // AMR-P > AMR-A: 상대가 양보해야 한다
+    run(*ex, {p}, 4.0);
+    const double held = ex->build_state(2, 0.0).pose.x;
+    run(*ex, {p}, 12.0);
+    CHECK(std::abs(ex->build_state(3, 0.0).pose.x - held) < 0.1);
+}

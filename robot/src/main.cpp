@@ -44,6 +44,7 @@ struct Args {
     double battery_low = 20.0, battery_critical = 5.0;
     // 배터리 소모 모델 (battery.hpp). 기본값은 예전 공식과 같다.
     double battery_idle_drain = 0.01, battery_move_drain = 0.05;   // %/s
+    double battery_charge_rate = 1.0;                               // 충전 중 %/s
     double battery_accel_drain = 0.0;    // 최대 가감속일 때 더하는 %/s
     double battery_load_factor = 0.0;    // 적재물 1개당 주행 소모 증가 비율
     double battery_variation = 0.0;      // 로봇 개체 편차 표준편차 (0.08 = ±8 %), seed 와 ID 로 고정
@@ -57,6 +58,7 @@ struct Args {
     double predict_time = 0.0;            // 다른 로봇 이동 예측 시간 (s, 0=끔, EXT-09)
     double safety_margin = 0.05;          // 안전 영역 = 몸체 + 사방 이 여유 (m, 0=후진 끔)
     double backoff_distance = 0.3;        // 안전 영역에 장애물이 들어오면 후진할 거리 (m)
+    double yield_after = 6.0;             // 정면으로 마주 선 채 이만큼 지나면 ID 가 큰 쪽이 양보 (s, 0=끔)
     double local_plan_rate = 5.0;         // 로컬 계획 주기 (Hz)
     double obstacle_memory = 30.0;        // 범위 밖 정지 장애물 기억 시간 (s, 0=끔)
     double obstacle_memory_max = 300.0;   // 적응형 최대
@@ -122,6 +124,7 @@ bool parse_args(int argc, char** argv, Args& a) {
         else if (k == "--battery-critical") a.battery_critical = std::stod(next(i));
         else if (k == "--battery-idle-drain") a.battery_idle_drain = std::stod(next(i));
         else if (k == "--battery-move-drain") a.battery_move_drain = std::stod(next(i));
+        else if (k == "--battery-charge-rate") a.battery_charge_rate = std::stod(next(i));
         else if (k == "--battery-accel-drain") a.battery_accel_drain = std::stod(next(i));
         else if (k == "--battery-load-factor") a.battery_load_factor = std::stod(next(i));
         else if (k == "--battery-variation") a.battery_variation = std::stod(next(i));
@@ -134,6 +137,7 @@ bool parse_args(int argc, char** argv, Args& a) {
         else if (k == "--predict-time") a.predict_time = std::stod(next(i));
         else if (k == "--safety-margin") a.safety_margin = std::stod(next(i));
         else if (k == "--backoff-distance") a.backoff_distance = std::stod(next(i));
+        else if (k == "--yield-after") a.yield_after = std::stod(next(i));
         else if (k == "--local-plan-rate") a.local_plan_rate = std::stod(next(i));
         else if (k == "--obstacle-memory") a.obstacle_memory = std::stod(next(i));
         else if (k == "--obstacle-memory-max") a.obstacle_memory_max = std::stod(next(i));
@@ -172,6 +176,7 @@ bool parse_args(int argc, char** argv, Args& a) {
                 "  --robot-width --robot-length --max-velocity --max-acceleration --battery\n"
                 "  --battery-low P (기본 20, WARNING LOW_BATTERY) --battery-critical P (기본 5, FATAL + DOCK 오더만)\n"
                 "  --battery-idle-drain R (%/s, 기본 0.01) --battery-move-drain R (%/s at 최대속도, 기본 0.05)\n"
+                "  --battery-charge-rate R (충전 중 %/s, 기본 1.0)\n"
                 "  --battery-accel-drain R (%/s at 최대 가감속, 기본 0) --battery-load-factor F (적재물 1개당 주행 소모 +F, 기본 0)\n"
                 "  --battery-variation S (개체 편차 표준편차, 기본 0. --seed 와 ID 로 고정, 0.7~1.3 배로 자름)\n"
                 "  --require-localization (UNLOCALIZED 로 시작, INIT_POSITION 힌트/제어판 전에는 오더 거절. 기본은 시작 자세에서 바로 LOCALIZED)\n"
@@ -184,6 +189,7 @@ bool parse_args(int argc, char** argv, Args& a) {
                 "  --predict-time SEC (다른 로봇이 진행 방향으로 SEC 초 동안 갈 자리도 피한다, 기본 0 = 끔. 동시 교차용)\n"
                 "  --safety-margin M (몸체보다 사방 M 큰 안전 영역 앞쪽에 장애물이 들어오면 후진, 기본 0.05, 0 = 끔)\n"
                 "  --backoff-distance M (그때 후진할 거리, 기본 0.3. 뒤가 막히면 갈 수 있는 만큼만)\n"
+                "  --yield-after SEC (다른 로봇과 정면으로 막혀 SEC 초 서 있으면 ID 가 큰 쪽이 지나온 길로 물러나 양보, 기본 6, 0 = 끔)\n"
                 "  --obstacle-memory SEC (범위 밖 정지 장애물 기억, 기본 30, 0=끔. 같은 자리에서 다시 보이면 2배) --obstacle-memory-max SEC (기본 300)\n"
                 "  --no-smooth-path (곡선 주행 끄기 = 코너마다 정지·회전, 비교용)\n"
                 "  --no-center-path (복도 중앙 주행 끄기 = 최단 경로) --center-weight W (기본 6) --center-reach M (기본 1.5)\n"
@@ -320,7 +326,7 @@ int main(int argc, char** argv) {
                                        args.obstacle_speed);
     }
 
-    BatterySim battery(args.battery, args.battery_idle_drain, args.battery_move_drain, 1.0, max_velocity);
+    BatterySim battery(args.battery, args.battery_idle_drain, args.battery_move_drain, args.battery_charge_rate, max_velocity);
     battery.max_acceleration = args.max_acceleration;
     battery.accel_drain = args.battery_accel_drain;
     battery.load_factor = args.battery_load_factor;
@@ -383,6 +389,7 @@ int main(int argc, char** argv) {
     executor.predict_time = std::max(0.0, args.predict_time);
     executor.safety_margin = std::max(0.0, args.safety_margin);
     executor.backoff_distance = std::max(0.0, args.backoff_distance);
+    executor.yield_after = std::max(0.0, args.yield_after);
     executor.local_plan_rate = args.local_plan_rate;
     executor.obstacle_memory.config.base_ttl = args.obstacle_memory;
     executor.obstacle_memory.config.max_ttl = args.obstacle_memory_max;

@@ -2,6 +2,7 @@
 // 여기서는 구조만 요약한다. 상태머신 규칙은 CLAUDE.md/robot_client.md 문서 그대로다.
 #pragma once
 
+#include <deque>
 #include <functional>
 #include <map>
 #include <memory>
@@ -51,6 +52,11 @@ public:
     double safety_margin = 0.05;
     double backoff_distance = 0.3;
     double backoff_speed = 0.2;
+    // 정면 양보: 다른 로봇과 서로 앞을 막고 둘 다 yield_after 초 넘게 서 있으면 ID 가 큰 쪽이 지나온 길을 되짚어
+    // yield_step 씩(최대 yield_max) 물러나 상대가 움직일 때까지 기다린 뒤 다시 계획한다. yield_after 0 = 끔
+    double yield_after = 6.0;
+    double yield_step = 3.0;
+    double yield_max = 12.0;
     SmoothParams smooth;
     ObstacleMemory obstacle_memory; // 범위 밖 정지 장애물 기억 (--obstacle-memory)
     LocalPlanner local_planner;     // 장애물 우회 (config.radius = --local-plan-radius)
@@ -244,6 +250,26 @@ private:
     // 안전 영역 후진 (safety_margin). 다른 로봇은 감지용 경계 상자 대신 실제 회전 몸체로 본다
     std::map<std::string, OrientedBox> peer_boxes_;  // "robot:{id}" -> 참 자세 몸체
     double backoff_cooldown_ = 0.0;                    // 후진을 마치거나 못 한 뒤 다시 판단하기까지 (s)
+    std::map<std::string, double> peer_speed_;         // "robot:{id}" -> 진행 방향 속도 (m/s)
+    // 정면 양보 상태
+    std::deque<std::pair<double, double>> trail_;      // 지나온 길 (추정 좌표, 0.3 m 간격, 뒤가 최근)
+    std::string blocked_by_;                           // 지금 길을 막고 선 로봇 장애물 id
+    double blocked_for_ = 0.0;
+    double yield_cooldown_ = 0.0;
+    struct Yield {
+        std::string peer;      // "robot:{id}"
+        double px, py;         // 양보를 시작할 때 상대 위치
+        double retreated;      // 지금까지 물러난 거리 (m)
+        double hold = 0.0;     // 물러난 자리에서 기다린 시간 (s)
+        double moved_for = 0.0;  // 상대가 움직이기 시작한 뒤 지난 시간 (s)
+        bool retreating = true;
+    };
+    std::optional<Yield> yield_;
+    void record_trail();
+    void note_blocked(double dt, const std::vector<DynamicObstacle>& detected);
+    bool start_yield_retreat(const std::vector<DynamicObstacle>& detected);
+    void tick_yield(double dt, const std::vector<DynamicObstacle>& detected);
+    void finish_yield(const char* why);
     OrientedBox obstacle_box(const DynamicObstacle& o) const;
     // 안전 영역 앞쪽에 장애물이 있으면 후진(straight_ BACKOFF)을 건다. true 면 이번 tick 은 후진 시작으로 끝났다
     bool try_backoff(double dt, const std::vector<DynamicObstacle>& detected);

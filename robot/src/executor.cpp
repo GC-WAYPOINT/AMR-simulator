@@ -49,7 +49,17 @@ constexpr double kMaxTickDt = 0.1;  // s
 constexpr double kContactMovingSpeed = 0.05;
 constexpr double kBackoffCooldown = 1.0;  // 후진을 마치거나 못 한 뒤 안전 영역을 다시 보기까지 (s)
 constexpr double kBackoffStep = 0.05;     // 후진 거리를 이 간격으로 늘려 가며 뒤를 확인한다 (m)
-constexpr double kPredictMinSpeed = 0.1;   // 이보다 느린 로봇은 이동 예측 장애물을 만들지 않는다 (EXT-09)
+constexpr double kPredictMinSpeed = 0.1;
+constexpr double kTrailSpacing = 0.3;       // 지나온 길 기록 간격 (m)
+constexpr size_t kTrailMax = 60;            // 지나온 길 기록 개수 (약 18 m)
+constexpr double kYieldPeerRange = 3.0;     // 이 거리 안에서 마주 선 로봇만 양보 대상으로 본다 (m)
+constexpr double kYieldPeerStill = 0.05;    // 상대가 이보다 느리면 서 있는 것으로 본다 (m/s)
+constexpr double kYieldPeerMoving = 0.1;    // 상대가 이보다 빠르면 움직이기 시작한 것으로 본다 (m/s)
+constexpr double kYieldPeerMoved = 0.5;     // 상대가 양보 시작 자리에서 이만큼 벗어나면 움직인 것으로 본다 (m)
+constexpr double kYieldMinRetreat = 0.8;    // 이보다 덜 물러날 수 있으면 양보하지 않는다 (m)
+constexpr double kYieldHold = 8.0;          // 물러난 뒤 상대가 안 움직이면 이만큼 기다렸다가 더 물러난다 (s)
+constexpr double kYieldAfterPeerMoved = 3.0;  // 상대가 움직이고 이만큼 지나면 다시 계획한다 (s)
+constexpr double kYieldCooldown = 10.0;     // 양보를 마치거나 못 한 뒤 다시 양보를 판단하기까지 (s)   // 이보다 느린 로봇은 이동 예측 장애물을 만들지 않는다 (EXT-09)
 
 }  // namespace
 
@@ -185,6 +195,7 @@ void OrderExecutor::resume_motion() {
 void OrderExecutor::set_map(const MapModel* new_map, std::string map_uid, std::string map_version) {
     // 다른 맵(층)이면 좌표계가 다르다 -> 위치를 다시 잡아야 한다. 같은 맵의 버전만 바뀐 거면 유지
     const bool other_map = map_uid != current_map_uid_;
+    if (other_map) trail_.clear();
     map = new_map;
     physics->set_map(new_map);
     clearance_.reset();
@@ -445,9 +456,11 @@ void OrderExecutor::sync_world(const std::vector<WorldObstacle>& world, const st
 
     items.clear();
     peer_boxes_.clear();
+    peer_speed_.clear();
     for (auto& p : peers) {
         if (p.id == robot_id || !same_map(p.map_id)) continue;
         peer_boxes_["robot:" + p.id] = OrientedBox{p.x, p.y, p.theta, p.length, p.width};
+        peer_speed_["robot:" + p.id] = p.v;
         DynamicObstacle o;
         o.obstacle_id = "robot:" + p.id;
         o.x = p.x; o.y = p.y;
@@ -576,8 +589,18 @@ void OrderExecutor::tick_logic(double dt) {
         set_busy(BusySubState::MOVING);
         return;
     }
+    yield_cooldown_ = std::max(0.0, yield_cooldown_ - dt);
+    if (yield_) {
+        tick_yield(dt, detected);
+        return;
+    }
     if (try_backoff(dt, detected)) return;
-    if (handle_obstacles(dt, known)) return;
+    if (handle_obstacles(dt, known)) {
+        note_blocked(dt, detected);
+        return;
+    }
+    blocked_by_.clear();
+    blocked_for_ = 0.0;
 
     double prev_x = physics->x(), prev_y = physics->y();  // 충돌 롤백은 참 자세 기준
     auto kin_state = kinematics.step(dt);
@@ -585,6 +608,7 @@ void OrderExecutor::tick_logic(double dt) {
 
     if (check_collision(kin_state.x, kin_state.y, prev_x, prev_y)) return;
 
+    record_trail();
     if (kinematics.is_path_complete()) on_segment_arrived();
     else set_busy(BusySubState::MOVING);
 }
@@ -821,6 +845,131 @@ bool OrderExecutor::try_backoff(double dt, const std::vector<DynamicObstacle>& d
     detour_active_ = false;
     set_busy(BusySubState::MOVING);
     return true;
+}
+
+void OrderExecutor::record_trail() {
+    const std::pair<double, double> p{kinematics.x, kinematics.y};
+    if (!trail_.empty() && std::hypot(p.first - trail_.back().first, p.second - trail_.back().second) < kTrailSpacing) return;
+    trail_.push_back(p);
+    while (trail_.size() > kTrailMax) trail_.pop_front();
+}
+
+void OrderExecutor::note_blocked(double dt, const std::vector<DynamicObstacle>& detected) {
+    // 서서 기다리는 중: 앞을 막은 것이 다른 로봇이고, 나도 그 로봇 앞을 막고 있으면(서로 마주 봄) 교착 후보다
+    if (yield_after <= 0) return;
+    const OrientedBox me{physics->x(), physics->y(), physics->theta(), robot_length, robot_width};
+    std::string best;
+    double best_d = kYieldPeerRange;
+    for (auto& o : detected) {
+        if (o.predicted || o.source != ObstacleSource::ROBOT) continue;
+        auto it = peer_boxes_.find(o.obstacle_id);
+        if (it == peer_boxes_.end()) continue;
+        const OrientedBox& b = it->second;
+        const double d = std::hypot(b.x - me.x, b.y - me.y);
+        if (d < best_d && point_ahead(me, b.x, b.y) && point_ahead(b, me.x, me.y)) { best = o.obstacle_id; best_d = d; }
+    }
+    if (best.empty()) { blocked_by_.clear(); blocked_for_ = 0.0; return; }
+    if (best != blocked_by_) { blocked_by_ = best; blocked_for_ = 0.0; }
+    blocked_for_ += dt;
+    if (blocked_for_ < yield_after || yield_cooldown_ > 0) return;
+    const double v = peer_speed_.count(best) ? peer_speed_[best] : 0.0;
+    if (std::abs(v) > kYieldPeerStill) return;                        // 상대가 움직이고 있으면 기다린다
+    if (!(("robot:" + robot_id) > best)) return;                       // ID 가 작은 쪽은 제자리에서 기다린다
+    const OrientedBox& pb = peer_boxes_[best];
+    yield_ = Yield{best, pb.x, pb.y, 0.0};
+    if (!start_yield_retreat(detected)) {
+        yield_.reset();
+        yield_cooldown_ = kYieldCooldown;
+        return;
+    }
+    log::info("[%s] head-on with %s for %.0f s: yielding (retreating along my own trail)", robot_id.c_str(),
+              best.c_str(), blocked_for_);
+}
+
+bool OrderExecutor::start_yield_retreat(const std::vector<DynamicObstacle>& detected) {
+    // 지나온 길(trail_)을 거꾸로 따라 yield_step 만큼 물러난다. 다른 장애물(상대 제외)에 가까운 점에서 멈춘다.
+    if (yield_->retreated >= yield_max - 1e-6) return false;
+    std::vector<std::pair<double, double>> path;
+    double len = 0.0;
+    double px = kinematics.x, py = kinematics.y;
+    size_t used = 0;
+    const double step = std::min(yield_step, yield_max - yield_->retreated);
+    for (auto it = trail_.rbegin(); it != trail_.rend() && len < step; ++it) {
+        bool near_other = false;
+        for (auto& o : detected) {
+            if (o.predicted || o.obstacle_id == yield_->peer) continue;
+            const OrientedBox b = obstacle_box(o);
+            if (boxes_overlap(OrientedBox{it->first, it->second, 0.0, robot_length + 0.3, robot_length + 0.3}, b)) {
+                near_other = true;
+                break;
+            }
+        }
+        if (near_other) break;
+        const double d = std::hypot(it->first - px, it->second - py);
+        if (d > 1e-3) {
+            path.push_back(*it);
+            len += d;
+            px = it->first; py = it->second;
+        }
+        ++used;
+    }
+    if (len < kYieldMinRetreat) return false;
+    for (size_t i = 0; i < used && !trail_.empty(); ++i) trail_.pop_back();
+    kinematics.set_path(path, false);
+    yield_->retreated += len;
+    yield_->retreating = true;
+    yield_->hold = 0.0;
+    set_busy(BusySubState::MOVING);
+    log::info("[%s] yield: retreating %.1f m (total %.1f m) for %s", robot_id.c_str(), len, yield_->retreated,
+              yield_->peer.c_str());
+    return true;
+}
+
+void OrderExecutor::tick_yield(double dt, const std::vector<DynamicObstacle>& detected) {
+    Yield& y = *yield_;
+    // 상대가 움직였나: 속도가 나거나 양보를 시작한 자리에서 벗어났거나, 이제 보이지 않는다
+    auto it = peer_boxes_.find(y.peer);
+    const bool gone = it == peer_boxes_.end();
+    const bool moved = gone || std::abs(peer_speed_[y.peer]) > kYieldPeerMoving ||
+                       std::hypot(it->second.x - y.px, it->second.y - y.py) > kYieldPeerMoved;
+    if (moved) y.moved_for += dt;
+    if (y.retreating) {
+        std::vector<DynamicObstacle> others;
+        for (auto& o : detected) if (o.obstacle_id != y.peer) others.push_back(o);
+        if (path_blocked_by(others)) {  // 물러나는 길에 다른 것이 들어왔다: 그 자리에서 기다린다
+            auto kin_state = kinematics.hold(dt);
+            battery.step(dt, kin_state.velocity);
+            set_busy(BusySubState::WAITING);
+            y.retreating = !kinematics.get_state().local_path.empty();
+            if (!y.retreating) y.hold = 0.0;
+            return;
+        }
+        double prev_x = physics->x(), prev_y = physics->y();
+        auto kin_state = kinematics.step(dt);
+        battery.step(dt, kin_state.velocity);
+        if (check_collision(kin_state.x, kin_state.y, prev_x, prev_y)) return;
+        set_busy(BusySubState::MOVING);
+        if (kinematics.is_path_complete()) { y.retreating = false; y.hold = 0.0; }
+        return;
+    }
+    kinematics.brake(dt);
+    battery.step(dt, 0.0);
+    set_busy(BusySubState::WAITING);
+    y.hold += dt;
+    if (y.moved_for >= kYieldAfterPeerMoved) { finish_yield("peer moved"); return; }
+    if (moved) return;                       // 움직이기 시작했다: 잠깐 더 비켜 준다
+    if (y.hold < kYieldHold) return;
+    if (start_yield_retreat(detected)) return;  // 그래도 상대가 못 나온다: 더 물러난다
+    finish_yield("no more room behind");
+}
+
+void OrderExecutor::finish_yield(const char* why) {
+    log::info("[%s] yield to %s done (%s) -- replanning", robot_id.c_str(), yield_->peer.c_str(), why);
+    yield_.reset();
+    blocked_by_.clear();
+    blocked_for_ = 0.0;
+    yield_cooldown_ = kYieldCooldown;
+    replan();
 }
 
 void OrderExecutor::restore_nominal() {
@@ -1066,6 +1215,7 @@ std::pair<double, double> OrderExecutor::approach_point(const OrderNode& node) c
 
 void OrderExecutor::replan() {
     if (straight_) return;  // 직선 이동 중 (끝나면 finish_straight 가 다시 부른다)
+    yield_.reset();         // 재개·오더 갱신 등으로 다시 계획하면 양보는 끝낸다
     segment_.clear();
     if (motion_inhibited() || order_id_.empty()) {
         kinematics.set_path({});
@@ -1221,6 +1371,9 @@ void OrderExecutor::on_segment_arrived() {
 }
 
 void OrderExecutor::clear_order() {
+    yield_.reset();
+    blocked_by_.clear();
+    blocked_for_ = 0.0;
     order_id_.clear();
     order_update_id_ = 0;
     nodes_.clear();
@@ -1306,6 +1459,7 @@ void OrderExecutor::tick_localization(double dt) {
 
 bool OrderExecutor::force_relocalize(double x, double y, double theta) {
     docked_.reset();  // 다른 곳으로 옮겼으니 도킹은 풀린다
+    trail_.clear();
     obstacle_memory.clear();
     clear_order();
     kinematics.emergency_stop();
