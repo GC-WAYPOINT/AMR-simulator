@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import statistics
 import subprocess
 import sys
@@ -74,8 +75,10 @@ def reset_fms(log):
     for k in drop:
         del leases[k]
     path.write_text(json.dumps(data, ensure_ascii=False))
+    # jobs.json 은 0.5 초마다 모아 쓴다 (작업 기록이 쌓이면 매번 통째로 쓰느라 FMS 가 밀린다)
+    env = dict(os.environ, FMS_JOBS_PERSIST_DELAY="0.5")
     subprocess.Popen([str(FMS_DIR / ".venv/bin/uvicorn"), "fms_server.main:app", "--host", "127.0.0.1", "--port", "8000"],
-                     cwd=FMS_DIR, stdout=open(FMS_LOG, "a"), stderr=subprocess.STDOUT, start_new_session=True)
+                     cwd=FMS_DIR, stdout=open(FMS_LOG, "a"), stderr=subprocess.STDOUT, start_new_session=True, env=env)
     h = wait_health()
     # 재시작하면서 끊긴 작업이 실패 처리되며 만든 재시도 복제 등도 취소한다 (다음 회차로 넘어가지 않게)
     left = 0
