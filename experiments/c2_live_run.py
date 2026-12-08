@@ -37,7 +37,7 @@ PICK_S = DROP_S = 3
 # 런처 설정 화면: 복도 중앙 주행 끔(--no-center-path), PSO 경로 다듬기(--path-refine), 나머지는 화면 값.
 ROBOT_ARGS = ["--robot-width", "0.52", "--robot-length", "0.72", "--max-velocity", "1.2",
               "--max-acceleration", "0.65", "--battery", "100", "--battery-low", "10", "--battery-critical", "5",
-              "--battery-idle-drain", "0.01", "--battery-move-drain", "0.05", "--battery-accel-drain", "0",
+              "--battery-accel-drain", "0",
               "--battery-load-factor", "0", "--battery-variation", "0",
               "--speed-noise", "0.05", "--friction", "0.95", "--mass", "100", "--time-scale", "1",
               "--loc-rate", "5", "--loc-noise-xy", "0.02", "--loc-noise-theta", "0.01", "--loc-gain", "0.15",
@@ -84,6 +84,8 @@ def main():
     ap.add_argument("--interval", type=float, default=30, help="오더 하나를 내는 간격 (초)")
     ap.add_argument("--max-pending", type=int, default=10, help="pending 이 이만큼이면 오더를 내지 않는다")
     ap.add_argument("--seed", type=int, default=1)
+    ap.add_argument("--idle-drain", type=float, default=0.01, help="로봇 --battery-idle-drain (%%/s)")
+    ap.add_argument("--move-drain", type=float, default=0.05, help="로봇 --battery-move-drain (%%/s, 최고 속도일 때)")
     ap.add_argument("--viewer", action="store_true")
     ap.add_argument("--logs", help="기록 폴더 (없으면 logs/c2live_<시각>)")
     a = ap.parse_args()
@@ -127,7 +129,8 @@ def main():
             fms.post(f"/sites/{SITE}/robots", {"robot_id": rid, "map_id": MAP_ID})
     fms._send("PUT", f"/sites/{SITE}/charging", json.dumps(CHARGING).encode(), "application/json")
     print("충전 정책:", CHARGING, flush=True)
-    print("로봇 인자:", " ".join(ROBOT_ARGS), flush=True)
+    robot_args = ROBOT_ARGS + ["--battery-idle-drain", str(a.idle_drain), "--battery-move-drain", str(a.move_drain)]
+    print("로봇 인자:", " ".join(robot_args), flush=True)
 
     summary = {}
     try:
@@ -136,7 +139,7 @@ def main():
             spawn(rid, [str(REPO / "build/bin/robot_client"), "--id", rid, "--host", a.broker_host,
                         "--port", str(a.broker_port), "--x", str(ap_["x"]), "--y", str(ap_["y"]),
                         "--theta", str(ap_["theta"]), "--map-cache", str(tmp / f"cache-{rid}"),
-                        "--seed", str(a.seed), *ROBOT_ARGS], REPO)
+                        "--seed", str(a.seed), *robot_args], REPO)
             time.sleep(0.3)
         if a.viewer:
             spawn("viewer", [str(REPO / ".venv/bin/python"), "tools/fleet_monitor_qt.py", "--host", a.broker_host,
@@ -253,7 +256,7 @@ def main():
                    "ended_at": time.strftime("%Y-%m-%d %H:%M:%S"),
                    "settings": {"robots": a.robots, "interval_s": a.interval, "max_pending": a.max_pending,
                                 "seed": a.seed, "pick_s": PICK_S, "drop_s": DROP_S, "charging": CHARGING,
-                                "robot_args": ROBOT_ARGS},
+                                "robot_args": robot_args},
                    "errors_detail": err_log, "deadlocks": dead_log, "final_robots": final,
                    "jobs": [{"job_id": k, **{kk: (round(vv, 1) if isinstance(vv, float) else vv) for kk, vv in v.items()}}
                             for k, v in mine.items()]}

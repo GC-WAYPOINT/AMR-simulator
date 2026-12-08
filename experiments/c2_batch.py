@@ -210,6 +210,8 @@ def main():
     ap.add_argument("--runs", type=int, default=8)
     ap.add_argument("--minutes", type=float, default=60)
     ap.add_argument("--interval", type=float, default=15)
+    ap.add_argument("--idle-drain", type=float, default=0.01, help="로봇 배터리 대기 소모 (%%/s)")
+    ap.add_argument("--move-drain", type=float, default=0.05, help="로봇 배터리 주행 소모 (%%/s, 최고 속도일 때)")
     ap.add_argument("--max-pending", type=int, default=10)
     ap.add_argument("--robots", type=int, default=10)
     ap.add_argument("--viewer", action="store_true")
@@ -242,7 +244,8 @@ def main():
         log(f"== {n}회차 시작 (seed {n})")
         cmd = [str(REPO / ".venv/bin/python"), "-u", str(REPO / "experiments/c2_live_run.py"), "--robots", str(a.robots),
                "--minutes", str(a.minutes), "--interval", str(a.interval), "--max-pending", str(a.max_pending),
-               "--seed", str(n), "--logs", str(run_dir)] + (["--viewer"] if a.viewer else [])
+               "--seed", str(n), "--logs", str(run_dir),
+               "--idle-drain", str(a.idle_drain), "--move-drain", str(a.move_drain)] + (["--viewer"] if a.viewer else [])
         with open(out / f"run{n}.console.log", "w") as console:
             proc = subprocess.Popen(cmd, cwd=REPO, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
             for line in proc.stdout:
