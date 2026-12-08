@@ -11,6 +11,12 @@
   (충전 정책 opportunity, idle_after 3, release 95).
 - 로봇 설정은 런처 값(복도 중앙 주행 끔, PSO 경로 다듬기 켬, 나머지 기본)과 같다.
 - 끝나면 로봇과 오더는 FMS 에 남긴다 (등록·작업 기록 유지). 로봇 프로세스만 끈다.
+
+AI 비교 실험용 선택 (기본값이면 예전 시험과 같다)
+- --route-policy distance|rule|ai: FMS 경로 정책(FR-S-15). 시작 전에 이 맵의 교통 설정에 넣는다.
+- --profile surge: 주기(--surge-cycle 초)의 앞 --surge-len 초 동안 하차칸을 --surge-drops 에 --surge-share 비율로 몰아 준다.
+- --sensor-range, --charge-rate, --battery-start MIN,MAX(로봇마다 seed 로 고정한 시작 배터리), --charging JSON.
+- --dataset: 끝나면 이 운행의 FMS 이벤트를 events.jsonl, meta.json 으로 남긴다 (ai.dataset 입력 형식).
 """
 from __future__ import annotations
 
@@ -73,6 +79,52 @@ def drain_jobs(fms, robots, extra_ids=(), timeout=60.0, log=print):
         time.sleep(1)
 
 
+def fetch_events(fms, t0, t1, kind=None):
+    """[t0, t1] 의 이 현장 이벤트 (오래된 것부터). API 는 최신순 limit 개라 until 을 당겨 가며 읽는다."""
+    out, until = [], t1
+    while True:
+        q = f"/events?site={SITE}&since={t0}&until={until}&limit=1000" + (f"&kind={kind}" if kind else "")
+        r = fms.get(q)["events"]
+        if not r:
+            break
+        out += r
+        until = min(e["ts"] for e in r) - 1e-6
+        if len(r) < 1000:
+            break
+    return sorted(out, key=lambda e: e["id"])
+
+
+def door_stats(fms, t0, t1):
+    """존별 서서 기다린 시간 합과 자동문별 통과(진입 허가) 수. 문 분산 효과를 보려고 남긴다."""
+    try:
+        zones = {z["zone_id"]: z["name"] for z in fms.get(f"/sites/{SITE}/maps/{MAP_ID}/files/annotations.json")["zones"]}
+    except Exception:
+        zones = {}
+    waits, passes = Counter(), Counter()
+    for e in fetch_events(fms, t0, t1, "traffic.wait_end"):
+        d = e.get("data") or {}
+        waits[zones.get(d.get("zone_id"), d.get("zone_id") or "-")] += float(d.get("seconds") or 0)
+    for e in fetch_events(fms, t0, t1, "traffic.reserve"):
+        d = e.get("data") or {}
+        if d.get("lease_kind") == "zone":
+            passes[zones.get(d.get("zone_id"), d.get("zone_id") or "-")] += 1
+    door = lambda c: {k: round(v, 1) for k, v in sorted(c.items()) if "자동문" in k}
+    return {"zone_wait_s": {k: round(v, 1) for k, v in waits.most_common()}, "door_wait_s": door(waits),
+            "door_passes": door(passes), "total_wait_s": round(sum(waits.values()), 1)}
+
+
+def export_dataset(fms, logs, t0, t1, seed, policy, profile):
+    """ai.dataset 입력: meta.json + events.jsonl (State 는 남기지 않는다: 혼잡 모델은 이벤트만 쓴다)."""
+    with open(logs / "events.jsonl", "w") as f:
+        for e in fetch_events(fms, t0, t1):
+            f.write(json.dumps(e, ensure_ascii=False) + "\n")
+    (logs / "state.jsonl").write_text("")
+    (logs / "meta.json").write_text(json.dumps({
+        "run_id": logs.name if logs.name.startswith("run") is False else f"{logs.parent.name}_{logs.name}",
+        "seed": seed, "started_at": t0, "ended_at": t1, "warmup_s": 120, "map_id": MAP_ID,
+        "route_policy": policy, "profile": profile, "valid": True}, ensure_ascii=False, indent=2))
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--fms", default="http://127.0.0.1:8000")
@@ -86,6 +138,17 @@ def main():
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--idle-drain", type=float, default=0.01, help="로봇 --battery-idle-drain (%%/s)")
     ap.add_argument("--move-drain", type=float, default=0.05, help="로봇 --battery-move-drain (%%/s, 최고 속도일 때)")
+    ap.add_argument("--sensor-range", type=float, default=3.0, help="로봇 감지 범위 (m)")
+    ap.add_argument("--charge-rate", type=float, default=1.0, help="로봇 충전 속도 (%%/s)")
+    ap.add_argument("--battery-start", default="100,100", help="로봇 시작 배터리 범위 MIN,MAX (로봇마다 seed 로 고정)")
+    ap.add_argument("--charging", help="FMS 충전 정책 JSON (없으면 기본 CHARGING)")
+    ap.add_argument("--route-policy", choices=["distance", "rule", "ai"], help="FMS 경로 정책 (없으면 바꾸지 않는다)")
+    ap.add_argument("--profile", choices=["uniform", "surge"], default="uniform")
+    ap.add_argument("--surge-cycle", type=float, default=600.0)
+    ap.add_argument("--surge-len", type=float, default=300.0)
+    ap.add_argument("--surge-drops", default="9,10,11,12", help="몰릴 하차칸 번호")
+    ap.add_argument("--surge-share", type=float, default=0.85)
+    ap.add_argument("--dataset", action="store_true", help="끝나면 events.jsonl·meta.json 을 남긴다")
     ap.add_argument("--viewer", action="store_true")
     ap.add_argument("--logs", help="기록 폴더 (없으면 logs/c2live_<시각>)")
     a = ap.parse_args()
@@ -127,10 +190,28 @@ def main():
     for rid in robots:
         if rid not in registered:
             fms.post(f"/sites/{SITE}/robots", {"robot_id": rid, "map_id": MAP_ID})
-    fms._send("PUT", f"/sites/{SITE}/charging", json.dumps(CHARGING).encode(), "application/json")
-    print("충전 정책:", CHARGING, flush=True)
-    robot_args = ROBOT_ARGS + ["--battery-idle-drain", str(a.idle_drain), "--battery-move-drain", str(a.move_drain)]
+    charging = json.loads(a.charging) if a.charging else CHARGING
+    fms._send("PUT", f"/sites/{SITE}/charging", json.dumps(charging).encode(), "application/json")
+    print("충전 정책:", charging, flush=True)
+    if a.route_policy:
+        fms._send("PUT", f"/sites/{SITE}/maps/{MAP_ID}/traffic", json.dumps({"route_policy": a.route_policy}).encode(),
+                  "application/json")
+    route_policy = fms.get(f"/sites/{SITE}/maps/{MAP_ID}/traffic").get("route_policy")
+    print("경로 정책:", route_policy, flush=True)
+    robot_args = ROBOT_ARGS + ["--battery-idle-drain", str(a.idle_drain), "--battery-move-drain", str(a.move_drain),
+                               "--sensor-range", str(a.sensor_range), "--battery-charge-rate", str(a.charge_rate)]
     print("로봇 인자:", " ".join(robot_args), flush=True)
+    lo, hi = (float(v) for v in a.battery_start.split(","))
+    start_rng = random.Random(a.seed * 7919)
+    start_battery = {rid: round(start_rng.uniform(lo, hi), 1) for rid in robots}
+    print("시작 배터리:", start_battery, flush=True)
+    surge_drops = [f"하차칸 {n}" for n in a.surge_drops.split(",") if f"하차칸 {n}" in drops]
+
+    def choose_drop(elapsed):
+        if a.profile == "surge" and surge_drops and (elapsed % a.surge_cycle) < a.surge_len \
+                and rng.random() < a.surge_share:
+            return rng.choice(surge_drops)
+        return rng.choice(drops)
 
     summary = {}
     try:
@@ -139,7 +220,7 @@ def main():
             spawn(rid, [str(REPO / "build/bin/robot_client"), "--id", rid, "--host", a.broker_host,
                         "--port", str(a.broker_port), "--x", str(ap_["x"]), "--y", str(ap_["y"]),
                         "--theta", str(ap_["theta"]), "--map-cache", str(tmp / f"cache-{rid}"),
-                        "--seed", str(a.seed), *robot_args], REPO)
+                        "--seed", str(a.seed), *robot_args, "--battery", str(start_battery[rid])], REPO)
             time.sleep(0.3)
         if a.viewer:
             spawn("viewer", [str(REPO / ".venv/bin/python"), "tools/fleet_monitor_qt.py", "--host", a.broker_host,
@@ -190,7 +271,7 @@ def main():
                 if pending >= a.max_pending:
                     cap_hit += 1
                 else:
-                    p, d = rng.choice(picks), rng.choice(drops)
+                    p, d = rng.choice(picks), choose_drop(now - t0)
                     job = fms.post(f"/sites/{SITE}/jobs", {"auto_assign": True, "commands": [
                         {"type": "pickup", "target": p, "duration": PICK_S},
                         {"type": "drop", "target": d, "duration": DROP_S}]})
@@ -255,12 +336,18 @@ def main():
                    "started_at": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(t0)),
                    "ended_at": time.strftime("%Y-%m-%d %H:%M:%S"),
                    "settings": {"robots": a.robots, "interval_s": a.interval, "max_pending": a.max_pending,
-                                "seed": a.seed, "pick_s": PICK_S, "drop_s": DROP_S, "charging": CHARGING,
-                                "robot_args": robot_args},
+                                "seed": a.seed, "pick_s": PICK_S, "drop_s": DROP_S, "charging": charging,
+                                "robot_args": robot_args, "route_policy": route_policy, "profile": a.profile,
+                                "surge": {"cycle_s": a.surge_cycle, "len_s": a.surge_len, "drops": surge_drops,
+                                          "share": a.surge_share} if a.profile == "surge" else None,
+                                "start_battery": start_battery},
                    "errors_detail": err_log, "deadlocks": dead_log, "final_robots": final,
                    "jobs": [{"job_id": k, **{kk: (round(vv, 1) if isinstance(vv, float) else vv) for kk, vv in v.items()}}
                             for k, v in mine.items()]}
+        summary.update(door_stats(fms, t0, time.time()))
         (logs / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2))
+        if a.dataset:
+            export_dataset(fms, logs, t0, time.time(), a.seed, route_policy, a.profile)
         print("\n== 결과 ==\n" + json.dumps(summary, ensure_ascii=False, indent=2), flush=True)
     except KeyboardInterrupt:
         print("중단", flush=True)

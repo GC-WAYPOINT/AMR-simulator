@@ -7,6 +7,9 @@
 회차 사이에 FMS 를 정리한다: 남은 pending 작업 취소 -> FMS 정지 -> traffic.json 에서 시험 로봇(AMR-C2xx) 허가 삭제 -> FMS 재시작.
 조건은 회차마다 같고(로봇 10대, 15 초마다 오더, pending 상한 10) seed 만 회차 번호로 바꾼다 (오더 순서만 다르다).
 결과: logs/c2batch_<시각>/run<N>/{report.md, summary.json, 로봇 로그}, logs/c2batch_<시각>/batch_report.md (전체 비교).
+
+정책 비교 (AI 효과 실험): --arms distance,ai --seeds 1,2,3,4 이면 seed 마다 두 경로 정책을 같은 오더 순서로 돌리고
+batch_report.md 에 seed 짝 비교(시간당 완료, 문 대기, 짝 t 검정)를 쓴다. 나머지 시나리오 인자는 --live-args 로 넘긴다.
 """
 from __future__ import annotations
 
@@ -177,6 +180,12 @@ def write_report(run_dir: Path, n: int, s: dict, names) -> dict:
             lines.append(f"| {f['robot']} | ({f['x']}, {f['y']}) | {f['state']}/{f['sub_state']} | {f['waiting'] or '-'} | "
                          f"{' -> '.join(x or '' for x in f['targets']) or '-'} |")
         lines.append("")
+    if s.get("door_wait_s") is not None:
+        lines += [f"## 자동문 (경로 정책 {s['settings'].get('route_policy')}, 오더 {s['settings'].get('profile')})", "",
+                  "| 문 | 통과(진입 허가) | 서서 기다린 시간 합(초) |", "|---|---|---|"]
+        for d in sorted(set(s.get("door_passes", {})) | set(s.get("door_wait_s", {}))):
+            lines.append(f"| {d} | {s['door_passes'].get(d, 0)} | {s['door_wait_s'].get(d, 0)} |")
+        lines += ["", f"- 전체 존 대기 합 {s.get('total_wait_s')}초", ""]
     ev = s.get("events", {})
     lines += ["## 교통 이벤트 수", "", ", ".join(f"`{k}` {v}" for k, v in sorted(ev.items())) or "-", "",
               "## 기록", "", "- `summary.json`: 결과·설정·오더별 기록", "- `AMR-C2xx.log`: 로봇 로그", ""]
@@ -184,7 +193,10 @@ def write_report(run_dir: Path, n: int, s: dict, names) -> dict:
     return {"run": n, "seed": s["settings"]["seed"], "started": s["started_at"], "created": s["created"],
             "done": st.get("success", 0), "per_hour": s["completed_per_hour"], "median": s["lead_time_s"]["median"],
             "p90": s["lead_time_s"]["p90"], "errors": len(s.get("errors_detail", [])), "deadlocks": len(inc),
-            "unresolved": len(unresolved), "zero_robots": [r for r in robots if dict(done).get(r, 0) == 0]}
+            "unresolved": len(unresolved), "zero_robots": [r for r in robots if dict(done).get(r, 0) == 0],
+            "arm": s["settings"].get("route_policy"), "door_wait": s.get("door_wait_s", {}),
+            "door_passes": s.get("door_passes", {}), "total_wait": s.get("total_wait_s"),
+            "charges": s.get("events", {}).get("charge.started", 0)}
 
 
 def write_batch_report(out: Path, rows, minutes, runs):
@@ -202,7 +214,88 @@ def write_batch_report(out: Path, rows, minutes, runs):
                   f"- 충돌·오류 합계 {sum(r['errors'] for r in rows)}건, 교착 합계 {sum(r['deadlocks'] for r in rows)}건 "
                   f"(회피 실패 {sum(r['unresolved'] for r in rows)}건)",
                   "- 회차별 상세는 run<N>/report.md"]
+        lines += paired_section(rows)
     (out / "batch_report.md").write_text("\n".join(lines) + "\n")
+
+
+def _betainc(a, b, x):
+    """정칙화 불완전 베타 함수 I_x(a, b) (연분수, Numerical Recipes betacf). scipy 없이 t 분포 p 값을 내려고 쓴다."""
+    import math
+    if x <= 0 or x >= 1:
+        return 0.0 if x <= 0 else 1.0
+    lbeta = math.lgamma(a + b) - math.lgamma(a) - math.lgamma(b) + a * math.log(x) + b * math.log(1 - x)
+    if x > (a + 1) / (a + b + 2):
+        return 1 - _betainc(b, a, 1 - x)
+    qab, qap, qam = a + b, a + 1, a - 1
+    c, d = 1.0, 1 - qab * x / qap
+    d = 1 / (d if abs(d) > 1e-300 else 1e-300)
+    h = d
+    for m in range(1, 300):
+        m2 = 2 * m
+        aa = m * (b - m) * x / ((qam + m2) * (a + m2))
+        d = 1 + aa * d; d = 1 / (d if abs(d) > 1e-300 else 1e-300)
+        c = 1 + aa / c if abs(1 + aa / c) > 1e-300 else 1e-300
+        h *= d * c
+        aa = -(a + m) * (qab + m) * x / ((a + m2) * (qap + m2))
+        d = 1 + aa * d; d = 1 / (d if abs(d) > 1e-300 else 1e-300)
+        c = 1 + aa / c if abs(1 + aa / c) > 1e-300 else 1e-300
+        delta = d * c
+        h *= delta
+        if abs(delta - 1) < 1e-12:
+            break
+    return math.exp(lbeta) * h / a
+
+
+def t_two_sided_p(t, df):
+    """자유도 df 인 t 분포에서 |T| >= |t| 확률."""
+    return _betainc(df / 2, 0.5, df / (df + t * t))
+
+
+def paired_section(rows):
+    """seed 짝 비교: 같은 seed 의 정책별 결과를 나란히 놓고 차이와 짝 t 검정을 쓴다."""
+    arms = []
+    for r in rows:
+        if r.get("arm") and r["arm"] not in arms:
+            arms.append(r["arm"])
+    if len(arms) < 2:
+        return []
+    by = {(r["seed"], r["arm"]): r for r in rows}
+    seeds = sorted({r["seed"] for r in rows})
+    base = arms[0]
+    lines = ["", "## 정책 비교 (seed 짝)", "",
+             "| seed | " + " | ".join(f"{a} 시간당" for a in arms) + " | " + " | ".join(f"{a} 문 대기(초)" for a in arms) + " |",
+             "|---|" + "---|" * (2 * len(arms))]
+    for sd in seeds:
+        cells = [str(by[(sd, a)]["per_hour"]) if (sd, a) in by else "-" for a in arms]
+        cells += [str(round(sum(by[(sd, a)]["door_wait"].values()))) if (sd, a) in by else "-" for a in arms]
+        lines.append(f"| {sd} | " + " | ".join(cells) + " |")
+
+    def ttest(diffs):
+        if len(diffs) < 2:
+            return None
+        m, sdv = statistics.mean(diffs), statistics.stdev(diffs)
+        if sdv == 0:
+            return 0.0
+        t = m / (sdv / len(diffs) ** 0.5)
+        return t_two_sided_p(t, len(diffs) - 1)
+
+    lines.append("")
+    for a in arms[1:]:
+        pairs = [(by[(sd, base)], by[(sd, a)]) for sd in seeds if (sd, base) in by and (sd, a) in by]
+        if not pairs:
+            continue
+        for label, f in (("시간당 완료", lambda r: r["per_hour"]),
+                         ("문 대기 합(초)", lambda r: sum(r["door_wait"].values())),
+                         ("전체 존 대기 합(초)", lambda r: r["total_wait"] or 0),
+                         ("완료 오더 소요 중앙값(초)", lambda r: r["median"] or 0)):
+            b = [f(x) for x, _ in pairs]
+            c = [f(y) for _, y in pairs]
+            d = [y - x for x, y in zip(b, c)]
+            p = ttest(d)
+            rel = (statistics.mean(c) - statistics.mean(b)) / statistics.mean(b) * 100 if statistics.mean(b) else 0
+            lines.append(f"- {a} vs {base} {label}: {statistics.mean(b):.1f} -> {statistics.mean(c):.1f} "
+                         f"({rel:+.1f}%, 짝 {len(pairs)}개" + (f", p = {p:.3f})" if p is not None else ")"))
+    return lines
 
 
 def main():
@@ -215,6 +308,9 @@ def main():
     ap.add_argument("--max-pending", type=int, default=10)
     ap.add_argument("--robots", type=int, default=10)
     ap.add_argument("--viewer", action="store_true")
+    ap.add_argument("--arms", help="경로 정책 비교: 쉼표로 나열 (예: distance,ai). seed 마다 정책을 차례로 돌린다")
+    ap.add_argument("--seeds", help="쉼표로 나열한 seed (없으면 1..runs)")
+    ap.add_argument("--live-args", default="", help="c2_live_run.py 에 그대로 넘길 인자 (따옴표로 묶는다)")
     ap.add_argument("--rebuild", help="시험은 돌리지 않고 이 묶음 폴더의 run<N>/summary.json 으로 보고서만 다시 만든다")
     a = ap.parse_args()
     if a.rebuild:
@@ -235,17 +331,24 @@ def main():
         batch_log.write(line + "\n")
         batch_log.flush()
 
-    log(f"묶음 시작: {a.runs}회 x {a.minutes:.0f}분, 기록 {out}")
+    seeds = [int(x) for x in a.seeds.split(",")] if a.seeds else list(range(1, a.runs + 1))
+    arms = a.arms.split(",") if a.arms else [None]
+    plan = [(sd, arm) for sd in seeds for arm in arms]
+    a.runs = len(plan)
+    log(f"묶음 시작: {a.runs}회 x {a.minutes:.0f}분 (seed {seeds}, 정책 {arms}), 기록 {out}")
+    if a.live_args:
+        log(f"  시나리오 인자: {a.live_args}")
     rows = []
-    for n in range(1, a.runs + 1):
+    for n, (seed, arm) in enumerate(plan, start=1):
         run_dir = out / f"run{n}"
         log(f"== {n}회차 준비")
         reset_fms(log)
-        log(f"== {n}회차 시작 (seed {n})")
+        log(f"== {n}회차 시작 (seed {seed}" + (f", 경로 정책 {arm})" if arm else ")"))
         cmd = [str(REPO / ".venv/bin/python"), "-u", str(REPO / "experiments/c2_live_run.py"), "--robots", str(a.robots),
                "--minutes", str(a.minutes), "--interval", str(a.interval), "--max-pending", str(a.max_pending),
-               "--seed", str(n), "--logs", str(run_dir),
-               "--idle-drain", str(a.idle_drain), "--move-drain", str(a.move_drain)] + (["--viewer"] if a.viewer else [])
+               "--seed", str(seed), "--logs", str(run_dir),
+               "--idle-drain", str(a.idle_drain), "--move-drain", str(a.move_drain)] + (["--viewer"] if a.viewer else []) \
+            + (["--route-policy", arm] if arm else []) + a.live_args.split()
         with open(out / f"run{n}.console.log", "w") as console:
             proc = subprocess.Popen(cmd, cwd=REPO, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
             for line in proc.stdout:
