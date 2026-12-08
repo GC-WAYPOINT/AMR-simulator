@@ -171,6 +171,12 @@ def write_report(run_dir: Path, n: int, s: dict, names) -> dict:
             lines.append(f"| {i['start']} | {i['end']} | {i['zone']} | {', '.join(i['robots'])} | "
                          f"{'예 (' + (i['reason'] or '') + ')' if i['unresolved'] else '아니오'} |")
         lines.append("")
+    if s.get("final_robots"):
+        lines += ["## 끝날 때 로봇", "", "| 로봇 | 위치 | 상태 | 대기 사유 | 목적지 |", "|---|---|---|---|---|"]
+        for f in s["final_robots"]:
+            lines.append(f"| {f['robot']} | ({f['x']}, {f['y']}) | {f['state']}/{f['sub_state']} | {f['waiting'] or '-'} | "
+                         f"{' -> '.join(x or '' for x in f['targets']) or '-'} |")
+        lines.append("")
     ev = s.get("events", {})
     lines += ["## 교통 이벤트 수", "", ", ".join(f"`{k}` {v}" for k, v in sorted(ev.items())) or "-", "",
               "## 기록", "", "- `summary.json`: 결과·설정·오더별 기록", "- `AMR-C2xx.log`: 로봇 로그", ""]

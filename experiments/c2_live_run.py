@@ -224,6 +224,22 @@ def main():
                 print(f"[{int((now - t0) // 60):3d}분] 생성 {len(mine)} 완료 {c['success']} 진행 {c['active'] + c['assigned']}"
                       f" pending {c['pending']} 실패 {c['failed']} 취소 {c['canceled']} | 로봇 {dict(states)}", flush=True)
             time.sleep(2)
+        # 끝날 때 로봇 위치·상태·작업 대기 사유 (정체가 어디서 났는지 보려고)
+        final = []
+        try:
+            jobs_now = {j.get("robot_id"): j for j in fms.get(f"/sites/{SITE}/jobs")
+                        if j["status"] not in TERMINAL and j.get("robot_id") in robots}
+            for r in fms.get("/robots")["robots"]:
+                if r["robot_id"] not in robots:
+                    continue
+                st = r.get("state") or {}
+                pose = st.get("pose") or {}
+                j = jobs_now.get(r["robot_id"]) or {}
+                final.append({"robot": r["robot_id"], "x": round(pose.get("x", 0), 2), "y": round(pose.get("y", 0), 2),
+                              "state": st.get("state"), "sub_state": st.get("sub_state"), "job": j.get("job_id"),
+                              "waiting": j.get("traffic_waiting"), "targets": [c.get("target") for c in j.get("commands", [])]})
+        except Exception as exc:
+            print(f"끝 상태 기록 실패: {exc}", flush=True)
         c = Counter(r["status"] for r in mine.values())
         dur = sorted(r["end"] - r["start"] for r in mine.values() if r["status"] == "success" and "end" in r)
         per_robot = Counter(r.get("robot") for r in mine.values() if r["status"] == "success")
@@ -238,7 +254,7 @@ def main():
                    "settings": {"robots": a.robots, "interval_s": a.interval, "max_pending": a.max_pending,
                                 "seed": a.seed, "pick_s": PICK_S, "drop_s": DROP_S, "charging": CHARGING,
                                 "robot_args": ROBOT_ARGS},
-                   "errors_detail": err_log, "deadlocks": dead_log,
+                   "errors_detail": err_log, "deadlocks": dead_log, "final_robots": final,
                    "jobs": [{"job_id": k, **{kk: (round(vv, 1) if isinstance(vv, float) else vv) for kk, vv in v.items()}}
                             for k, v in mine.items()]}
         (logs / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2))
