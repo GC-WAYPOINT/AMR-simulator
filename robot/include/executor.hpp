@@ -3,6 +3,7 @@
 #pragma once
 
 #include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 #include <random>
@@ -22,6 +23,7 @@
 #include "local_planner.hpp"
 #include "physics_world.hpp"
 #include "recorder.hpp"
+#include "safety_zone.hpp"
 #include "scan_matcher.hpp"
 #include "schemas.hpp"
 
@@ -44,6 +46,11 @@ public:
     bool smooth_enabled = true;     // 곡선 주행 (코너 Bézier + Pure Pursuit). --no-smooth-path 로 끔
     // 이동 예측 (EXT-09, --predict-time): 다른 로봇이 진행 방향으로 이 시간(초) 동안 갈 자리를 장애물로 본다. 0 = 끔
     double predict_time = 0.0;
+    // 안전 영역 후진: 몸체(length x width)를 사방 safety_margin 만큼 키운 영역 앞쪽에 장애물이 들어오면
+    // 그 반대로 backoff_distance 까지(뒤가 막히면 갈 수 있는 만큼) 직선 후진한 뒤 다시 계획한다. safety_margin 0 = 끔
+    double safety_margin = 0.05;
+    double backoff_distance = 0.3;
+    double backoff_speed = 0.2;
     SmoothParams smooth;
     ObstacleMemory obstacle_memory; // 범위 밖 정지 장애물 기억 (--obstacle-memory)
     LocalPlanner local_planner;     // 장애물 우회 (config.radius = --local-plan-radius)
@@ -187,7 +194,7 @@ private:
 
     // 경로계획 없는 직선 이동 (STRAIGHT 액션, DOCK/PARK 진입, 언도킹). 있으면 tick 이 이것만 돌린다.
     // kinematics 쪽 직선 목표는 PAUSE/E-STOP 에서 지워지므로 여기 목표를 들고 있다가 재개 때 다시 건다.
-    enum class StraightPurpose { ACTION, DOCK_IN, UNDOCK };
+    enum class StraightPurpose { ACTION, DOCK_IN, UNDOCK, BACKOFF };
     struct StraightMotion { double tx, ty, speed; StraightPurpose purpose; };
     std::optional<StraightMotion> straight_;
 
@@ -234,6 +241,14 @@ private:
     // 움직이는 중에 새로 겹치면 FATAL COLLISION 을 올리고 true. 서 있을 때 와서 닿은 것, 이미 겹쳐 있던 것은 넘어간다.
     bool check_obstacle_contact(bool moving);
     std::set<std::string> colliding_ids_;  // 지금 몸체가 겹쳐 있는 장애물 (같은 접촉으로 오류를 반복하지 않게)
+    // 안전 영역 후진 (safety_margin). 다른 로봇은 감지용 경계 상자 대신 실제 회전 몸체로 본다
+    std::map<std::string, OrientedBox> peer_boxes_;  // "robot:{id}" -> 참 자세 몸체
+    double backoff_cooldown_ = 0.0;                    // 후진을 마치거나 못 한 뒤 다시 판단하기까지 (s)
+    OrientedBox obstacle_box(const DynamicObstacle& o) const;
+    // 안전 영역 앞쪽에 장애물이 있으면 후진(straight_ BACKOFF)을 건다. true 면 이번 tick 은 후진 시작으로 끝났다
+    bool try_backoff(double dt, const std::vector<DynamicObstacle>& detected);
+    // 참 자세 (x, y, th) 로 뒤로 물러난 자리가 벽·점유 존·뒤쪽 장애물에 걸리지 않는가
+    bool backoff_pose_clear(double x, double y, double th, const std::vector<DynamicObstacle>& obstacles) const;
     void tick_logic(double dt);
     void record_sample(double dt);
     void tick_action(double dt);

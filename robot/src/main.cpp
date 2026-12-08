@@ -55,6 +55,8 @@ struct Args {
     bool path_refine = false;
     double local_plan_radius = 5.0;       // 로컬 계획(장애물 우회) 반경 (m)
     double predict_time = 0.0;            // 다른 로봇 이동 예측 시간 (s, 0=끔, EXT-09)
+    double safety_margin = 0.05;          // 안전 영역 = 몸체 + 사방 이 여유 (m, 0=후진 끔)
+    double backoff_distance = 0.3;        // 안전 영역에 장애물이 들어오면 후진할 거리 (m)
     double local_plan_rate = 5.0;         // 로컬 계획 주기 (Hz)
     double obstacle_memory = 30.0;        // 범위 밖 정지 장애물 기억 시간 (s, 0=끔)
     double obstacle_memory_max = 300.0;   // 적응형 최대
@@ -130,6 +132,8 @@ bool parse_args(int argc, char** argv, Args& a) {
         else if (k == "--path-refine") a.path_refine = true;
         else if (k == "--local-plan-radius") a.local_plan_radius = std::stod(next(i));
         else if (k == "--predict-time") a.predict_time = std::stod(next(i));
+        else if (k == "--safety-margin") a.safety_margin = std::stod(next(i));
+        else if (k == "--backoff-distance") a.backoff_distance = std::stod(next(i));
         else if (k == "--local-plan-rate") a.local_plan_rate = std::stod(next(i));
         else if (k == "--obstacle-memory") a.obstacle_memory = std::stod(next(i));
         else if (k == "--obstacle-memory-max") a.obstacle_memory_max = std::stod(next(i));
@@ -178,6 +182,8 @@ bool parse_args(int argc, char** argv, Args& a) {
                 "  --path-refine (A* 경로를 PSO 로 다듬기, 기본 꺼짐)\n"
                 "  --local-plan-radius M (장애물 우회 계획 반경, 기본 5) --local-plan-rate HZ (기본 5)\n"
                 "  --predict-time SEC (다른 로봇이 진행 방향으로 SEC 초 동안 갈 자리도 피한다, 기본 0 = 끔. 동시 교차용)\n"
+                "  --safety-margin M (몸체보다 사방 M 큰 안전 영역 앞쪽에 장애물이 들어오면 후진, 기본 0.05, 0 = 끔)\n"
+                "  --backoff-distance M (그때 후진할 거리, 기본 0.3. 뒤가 막히면 갈 수 있는 만큼만)\n"
                 "  --obstacle-memory SEC (범위 밖 정지 장애물 기억, 기본 30, 0=끔. 같은 자리에서 다시 보이면 2배) --obstacle-memory-max SEC (기본 300)\n"
                 "  --no-smooth-path (곡선 주행 끄기 = 코너마다 정지·회전, 비교용)\n"
                 "  --no-center-path (복도 중앙 주행 끄기 = 최단 경로) --center-weight W (기본 6) --center-reach M (기본 1.5)\n"
@@ -375,6 +381,8 @@ int main(int argc, char** argv) {
     executor.smooth_enabled = args.smooth_path;
     executor.local_planner.config.radius = args.local_plan_radius;
     executor.predict_time = std::max(0.0, args.predict_time);
+    executor.safety_margin = std::max(0.0, args.safety_margin);
+    executor.backoff_distance = std::max(0.0, args.backoff_distance);
     executor.local_plan_rate = args.local_plan_rate;
     executor.obstacle_memory.config.base_ttl = args.obstacle_memory;
     executor.obstacle_memory.config.max_ttl = args.obstacle_memory_max;

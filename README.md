@@ -163,6 +163,8 @@ build/bin/place_obstacle --world --clear --obstacle-id box
 장애물과 다른 로봇은 통과할 수 없다. 달리는 중에 몸체(반지름 `width/2 - 0.04` 원판)가 장애물이나 다른 로봇과 겹치면 FATAL `COLLISION`
 (`hit obstacle <id>` / `hit robot <id>`)이 나고 오더를 버린다. 서 있는 로봇에 장애물이 와서 닿은 것은 오류가 아니다.
 
+안전 영역 후진: 몸체보다 사방 `--safety-margin`(기본 0.05 m) 큰 안전 영역 앞쪽에 장애물(다른 로봇 포함)이 들어오면 먼저 서고, 뒤를 확인해 `--backoff-distance`(기본 0.3 m)까지(뒤가 막히면 갈 수 있는 만큼) 방향을 유지한 채 직선 후진한 뒤 경로를 다시 계획한다. 벽, 허가 없는 점유 존, 뒤쪽 장애물로는 물러나지 않는다. 직선 액션·도킹·작업 중에는 하지 않는다. `--safety-margin 0` 이면 끈다.
+
 한계: 기본값에서는 이동 예측이 없어서 두 로봇이 같은 시각에 직각으로 교차하면 늦게 반응해 `COLLISION` 이 나거나 맞닿은 채 서로 기다린다. `--predict-time 2` 를 주면 다른 로봇이 진행 방향으로 2초 동안 갈 자리(쓸고 가는 몸체의 경계 상자)도 장애물로 보고 미리 우회·대기한다 (EXT-09, 계획에만 쓰고 충돌 판정에서는 뺀다. `scripts/scenarios/crossing_predict.json` 통과). FMS 교통 관제와의 상호작용을 아직 실험하지 않아 기본은 꺼 두었다
 (`scripts/scenarios/crossing.json`). 통과 폭이 없는 복도에서 마주치면 둘 다 기다린다. 이런 상황은 FMS 교통 관제가 막아야 한다.
 

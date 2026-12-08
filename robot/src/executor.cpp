@@ -47,6 +47,8 @@ bool segment_intersects_rect(double ax, double ay, double bx, double by, double 
 constexpr double kMaxTickDt = 0.1;  // s
 // 이 속도(m/s)보다 빠르게 가는 중에 장애물이 몸체와 겹치면 충돌로 본다. 그보다 느리면(서 있으면) 장애물이 와서 닿은 것이다
 constexpr double kContactMovingSpeed = 0.05;
+constexpr double kBackoffCooldown = 1.0;  // 후진을 마치거나 못 한 뒤 안전 영역을 다시 보기까지 (s)
+constexpr double kBackoffStep = 0.05;     // 후진 거리를 이 간격으로 늘려 가며 뒤를 확인한다 (m)
 constexpr double kPredictMinSpeed = 0.1;   // 이보다 느린 로봇은 이동 예측 장애물을 만들지 않는다 (EXT-09)
 
 }  // namespace
@@ -442,8 +444,10 @@ void OrderExecutor::sync_world(const std::vector<WorldObstacle>& world, const st
     obstacle_field.sync_external("world:", items);
 
     items.clear();
+    peer_boxes_.clear();
     for (auto& p : peers) {
         if (p.id == robot_id || !same_map(p.map_id)) continue;
+        peer_boxes_["robot:" + p.id] = OrientedBox{p.x, p.y, p.theta, p.length, p.width};
         DynamicObstacle o;
         o.obstacle_id = "robot:" + p.id;
         o.x = p.x; o.y = p.y;
@@ -572,6 +576,7 @@ void OrderExecutor::tick_logic(double dt) {
         set_busy(BusySubState::MOVING);
         return;
     }
+    if (try_backoff(dt, detected)) return;
     if (handle_obstacles(dt, known)) return;
 
     double prev_x = physics->x(), prev_y = physics->y();  // 충돌 롤백은 참 자세 기준
@@ -739,6 +744,85 @@ bool OrderExecutor::handle_obstacles(double dt, const std::vector<DynamicObstacl
     return false;
 }
 
+OrientedBox OrderExecutor::obstacle_box(const DynamicObstacle& o) const {
+    if (o.source == ObstacleSource::ROBOT) {
+        auto it = peer_boxes_.find(o.obstacle_id);
+        if (it != peer_boxes_.end()) return it->second;
+    }
+    return OrientedBox{o.x, o.y, 0.0, o.width, o.height};
+}
+
+bool OrderExecutor::backoff_pose_clear(double x, double y, double th, const std::vector<DynamicObstacle>& obstacles) const {
+    if (map) {
+        // 벽: 물리 충돌 원판보다 2 cm 넓은 원 둘레와 중심이 모두 FREE 여야 한다
+        const double r = body_disc_radius(robot_width) + 0.02;
+        if (!map->is_free(x, y)) return false;
+        for (int k = 0; k < 16; ++k) {
+            const double a = k * M_PI / 8;
+            if (!map->is_free(x + r * std::cos(a), y + r * std::sin(a))) return false;
+        }
+        // 점유 존: 허가 없는 존으로 물러나지 않는다 (직선 이동과 같은 반경)
+        if (!map->occupancy_zones.empty()) {
+            const std::vector<std::string> empty;
+            const auto& allowed = current_index_ < (int)nodes_.size() ? nodes_[current_index_].allowed_zone_ids : empty;
+            if (map->traffic_blocked(x, y, std::hypot(robot_width, robot_length) / 2 + 0.1, allowed)) return false;
+        }
+    }
+    // 뒤쪽 장애물: 물러난 자리의 안전 영역과 겹치면 안 된다. 앞쪽 것(피하려는 대상)은 멀어지므로 보지 않는다
+    const OrientedBox here{physics->x(), physics->y(), physics->theta(), robot_length, robot_width};
+    const OrientedBox zone{x, y, th, robot_length + 2 * safety_margin, robot_width + 2 * safety_margin};
+    for (auto& o : obstacles) {
+        if (o.predicted) continue;
+        const OrientedBox b = obstacle_box(o);
+        if (point_ahead(here, b.x, b.y)) continue;
+        if (boxes_overlap(zone, b)) return false;
+    }
+    return true;
+}
+
+bool OrderExecutor::try_backoff(double dt, const std::vector<DynamicObstacle>& detected) {
+    if (safety_margin <= 0 || backoff_distance <= 0) return false;
+    backoff_cooldown_ = std::max(0.0, backoff_cooldown_ - dt);
+    if (backoff_cooldown_ > 0) return false;
+    // 센서는 몸체에 붙어 있으니 참 자세로 본다 (다른 로봇·장애물도 참 좌표)
+    const double x = physics->x(), y = physics->y(), th = physics->theta();
+    const OrientedBox zone{x, y, th, robot_length + 2 * safety_margin, robot_width + 2 * safety_margin};
+    const DynamicObstacle* hit = nullptr;
+    for (auto& o : detected) {
+        if (o.predicted) continue;
+        const OrientedBox b = obstacle_box(o);
+        if (!point_ahead(zone, b.x, b.y)) continue;  // 뒤쪽 것은 후진으로 피할 수 없다
+        if (boxes_overlap(zone, b)) { hit = &o; break; }
+    }
+    if (!hit) return false;
+    if (std::abs(physics->telemetry().v_fwd) > kContactMovingSpeed) {  // 달리던 중이면 먼저 선다
+        auto kin_state = kinematics.hold(dt);
+        battery.step(dt, kin_state.velocity);
+        set_busy(BusySubState::WAITING);
+        return true;
+    }
+    backoff_cooldown_ = kBackoffCooldown;
+    double dist = 0.0;
+    for (int k = 1; k * kBackoffStep <= backoff_distance + 1e-9; ++k) {
+        const double t = k * kBackoffStep;
+        if (!backoff_pose_clear(x - t * std::cos(th), y - t * std::sin(th), th, detected)) break;
+        dist = t;
+    }
+    if (dist < kBackoffStep) {
+        log::debug("[%s] %s inside the safety zone but no room to back off", robot_id.c_str(), hit->obstacle_id.c_str());
+        return false;
+    }
+    log::info("[%s] %s inside the safety zone (+%.2f m): backing off %.2f m", robot_id.c_str(), hit->obstacle_id.c_str(),
+              safety_margin, dist);
+    // 제어는 추정 자세로 돈다: 목표도 추정 자세 기준 뒤쪽
+    straight_ = StraightMotion{kinematics.x - dist * std::cos(kinematics.theta), kinematics.y - dist * std::sin(kinematics.theta),
+                               backoff_speed, StraightPurpose::BACKOFF};
+    kinematics.set_path({});
+    detour_active_ = false;
+    set_busy(BusySubState::MOVING);
+    return true;
+}
+
 void OrderExecutor::restore_nominal() {
     // 장애물이 사라졌다. 이미 정상 경로 위에 있으면 그대로 두고, 벗어나 있으면 정상 경로의 조금 앞 지점으로 복귀한다.
     const LpPoint pos{kinematics.x, kinematics.y};
@@ -855,6 +939,24 @@ void OrderExecutor::tick_action(double dt) {
 
 void OrderExecutor::tick_straight(double dt, const std::vector<DynamicObstacle>& detected) {
     const StraightMotion m = *straight_;
+    if (m.purpose == StraightPurpose::BACKOFF) {
+        // 후진 경로는 시작할 때 벽·점유 존·뒤쪽 장애물을 확인했다. 그사이 뒤로 무언가 들어오면 그 자리에서 멈춘다.
+        const double th = physics->theta();
+        if (!backoff_pose_clear(physics->x() - 0.05 * std::cos(th), physics->y() - 0.05 * std::sin(th), th, detected)) {
+            log::info("[%s] backoff stopped early: something behind at (%.2f, %.2f)", robot_id.c_str(), kinematics.x, kinematics.y);
+            kinematics.emergency_stop();
+            finish_straight();
+            return;
+        }
+        if (!kinematics.straight_active()) kinematics.set_straight(m.tx, m.ty, m.speed);
+        set_busy(BusySubState::MOVING);
+        double prev_x = physics->x(), prev_y = physics->y();
+        auto kin_state = kinematics.step(dt);
+        battery.step(dt, kin_state.velocity);
+        if (check_collision(kin_state.x, kin_state.y, prev_x, prev_y)) return;
+        if (!kinematics.straight_active()) finish_straight();
+        return;
+    }
     if (map && !map->occupancy_zones.empty()) {
         const std::vector<std::string> empty;
         const auto& allowed = current_index_ < (int)nodes_.size() ? nodes_[current_index_].allowed_zone_ids : empty;
@@ -933,6 +1035,10 @@ void OrderExecutor::finish_straight() {
         case StraightPurpose::UNDOCK:
             log::info("[%s] undocked to (%.2f, %.2f)", robot_id.c_str(), kinematics.x, kinematics.y);
             docked_.reset();
+            break;
+        case StraightPurpose::BACKOFF:
+            log::info("[%s] backoff done at (%.2f, %.2f) -- replanning", robot_id.c_str(), kinematics.x, kinematics.y);
+            backoff_cooldown_ = kBackoffCooldown;
             break;
     }
     replan();
