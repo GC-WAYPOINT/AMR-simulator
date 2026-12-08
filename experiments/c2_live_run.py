@@ -14,6 +14,8 @@
 
 AI 비교 실험용 선택 (기본값이면 예전 시험과 같다)
 - --route-policy distance|rule|ai: FMS 경로 정책(FR-S-15). 시작 전에 이 맵의 교통 설정에 넣는다.
+- --drop-groups 'A=1,2,...;B=...': FMS 목적지 묶음(PUT /target-groups)을 만들고 하차를 묶음으로 낸다 (칸은 FMS 가 고른다).
+  배경 오더는 묶음을 고르게, wave 묶음 오더는 묶음을 차례로 쓴다 (--wave-groups 대신).
 - --profile wave: 배경 오더(--interval, 하차칸 고르게)에 더해 --wave-every 초마다 --wave-size 건을 한꺼번에 낸다.
   묶음의 하차칸은 --wave-groups 의 무리를 차례로 쓴다 (기본: 하차칸 1~4 = 문 1, 9~12 = 문 2). 생산 로트가 한꺼번에
   풀리는 상황: 몇 분 뒤 한 문으로 몰릴 것이 게시 시점에 이미 정해져 있지만 문 앞 대기열에는 아직 안 보인다.
@@ -148,6 +150,8 @@ def main():
     ap.add_argument("--charging", help="FMS 충전 정책 JSON (없으면 기본 CHARGING)")
     ap.add_argument("--route-policy", choices=["distance", "rule", "ai"], help="FMS 경로 정책 (없으면 바꾸지 않는다)")
     ap.add_argument("--profile", choices=["uniform", "surge", "wave"], default="uniform")
+    ap.add_argument("--drop-groups", default="",
+                    help="하차 목적지 묶음: '이름=칸번호,...;이름=...'. 주면 오더 하차를 'group:<이름>' 으로 내고 FMS 가 칸을 고른다")
     ap.add_argument("--wave-every", type=float, default=300.0, help="wave: 묶음 오더를 내는 간격 (초)")
     ap.add_argument("--wave-size", type=int, default=6, help="wave: 한 번에 내는 묶음 오더 수 (pending 상한과 별개)")
     ap.add_argument("--wave-groups", default="1,2,3,4;9,10,11,12",
@@ -214,8 +218,18 @@ def main():
     start_battery = {rid: round(start_rng.uniform(lo, hi), 1) for rid in robots}
     print("시작 배터리:", start_battery, flush=True)
     surge_drops = [f"하차칸 {n}" for n in a.surge_drops.split(",") if f"하차칸 {n}" in drops]
+    drop_groups = {}
+    for part in filter(None, (x.strip() for x in a.drop_groups.split(";"))):
+        gname, cells = part.split("=", 1)
+        drop_groups[gname.strip()] = [f"하차칸 {c.strip()}" for c in cells.split(",") if f"하차칸 {c.strip()}" in drops]
+    if drop_groups:
+        fms._send("PUT", f"/sites/{SITE}/target-groups", json.dumps({"groups": drop_groups}).encode(), "application/json")
+        print("하차 묶음:", {k: len(v) for k, v in drop_groups.items()}, flush=True)
+    group_targets = [f"group:{g}" for g in drop_groups]
 
     def choose_drop(elapsed):
+        if group_targets:
+            return rng.choice(group_targets)
         if a.profile == "surge" and surge_drops and (elapsed % a.surge_cycle) < a.surge_len \
                 and rng.random() < a.surge_share:
             return rng.choice(surge_drops)
@@ -266,6 +280,8 @@ def main():
         wave_groups = [[f"하차칸 {n.strip()}" for n in g.split(",") if f"하차칸 {n.strip()}" in drops]
                        for g in a.wave_groups.split(";")]
         wave_groups = [g for g in wave_groups if g]
+        if group_targets:
+            wave_groups = [[t] for t in group_targets]   # 묶음 오더: 한 번에 같은 묶음으로 몰아 낸다
         wave_index, next_wave = 0, t0 + 60.0      # 첫 묶음은 1 분 뒤 (로봇이 흩어진 다음)
         while time.time() - t0 < a.minutes * 60:
             now = time.time()
@@ -363,6 +379,7 @@ def main():
                                 "robot_args": robot_args, "route_policy": route_policy, "profile": a.profile,
                                 "surge": {"cycle_s": a.surge_cycle, "len_s": a.surge_len, "drops": surge_drops,
                                           "share": a.surge_share} if a.profile == "surge" else None,
+                                "drop_groups": drop_groups or None,
                                 "wave": {"every_s": a.wave_every, "size": a.wave_size, "groups": a.wave_groups}
                                 if a.profile == "wave" else None,
                                 "start_battery": start_battery},
