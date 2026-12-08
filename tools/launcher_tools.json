@@ -47,7 +47,7 @@
         {"if": "no_robot_detect", "args": ["--no-robot-detect"]},
         {"if": "no_world_obstacles", "args": ["--no-world-obstacles"]},
         "--time-scale", "{time_scale}",
-        "--local-plan-radius", "{local_plan_radius}", "--local-plan-rate", "{local_plan_rate}", "--predict-time", "{predict_time}", "--safety-margin", "{safety_margin}", "--backoff-distance", "{backoff_distance}", "--yield-after", "{yield_after}",
+        "--local-plan-radius", "{local_plan_radius}", "--local-plan-rate", "{local_plan_rate}", "--predict-time", "{predict_time}", "--safety-margin", "{safety_margin}", "--backoff-distance", "{backoff_distance}", "--yield-after", "{yield_after}", "--closing-horizon", "{closing_horizon}",
         "--obstacle-memory", "{obstacle_memory}",
         {"if": "obstacle_zone", "args": [
           "--obstacle-zone", "{obstacle_zone}",
@@ -102,6 +102,7 @@
         {"group": "물리", "key": "safety_margin", "label": "안전 영역 여유 (m, 0=후진 끔)", "type": "float", "default": 0.05},
         {"group": "물리", "key": "backoff_distance", "label": "안전 영역 후진 거리 (m)", "type": "float", "default": 0.3},
         {"group": "물리", "key": "yield_after", "label": "정면 양보 대기 (s, 0=끔)", "type": "float", "default": 6.0},
+        {"group": "물리", "key": "closing_horizon", "label": "접근 예측 정지 (s, 0=끔)", "type": "float", "default": 3.0},
         {"group": "물리", "key": "local_plan_rate", "label": "장애물 우회 계획 주기 (Hz)", "type": "float", "default": 5.0},
         {"group": "물리", "key": "obstacle_memory", "label": "장애물 기억 시간 (s, 0=끔)", "type": "float", "default": 30.0},
         {"group": "물리", "key": "sensor_range", "label": "장애물 감지 반경 (m)", "type": "float", "default": 3.0},

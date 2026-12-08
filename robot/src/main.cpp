@@ -58,6 +58,7 @@ struct Args {
     double predict_time = 0.0;            // 다른 로봇 이동 예측 시간 (s, 0=끔, EXT-09)
     double safety_margin = 0.05;          // 안전 영역 = 몸체 + 사방 이 여유 (m, 0=후진 끔)
     double backoff_distance = 0.3;        // 안전 영역에 장애물이 들어오면 후진할 거리 (m)
+    double closing_horizon = 3.0;         // 다른 로봇과 이 시간 안에 겹칠 것이면 선다 (s, 0=끔)
     double yield_after = 6.0;             // 정면으로 마주 선 채 이만큼 지나면 ID 가 큰 쪽이 양보 (s, 0=끔)
     double local_plan_rate = 5.0;         // 로컬 계획 주기 (Hz)
     double obstacle_memory = 30.0;        // 범위 밖 정지 장애물 기억 시간 (s, 0=끔)
@@ -138,6 +139,7 @@ bool parse_args(int argc, char** argv, Args& a) {
         else if (k == "--safety-margin") a.safety_margin = std::stod(next(i));
         else if (k == "--backoff-distance") a.backoff_distance = std::stod(next(i));
         else if (k == "--yield-after") a.yield_after = std::stod(next(i));
+        else if (k == "--closing-horizon") a.closing_horizon = std::stod(next(i));
         else if (k == "--local-plan-rate") a.local_plan_rate = std::stod(next(i));
         else if (k == "--obstacle-memory") a.obstacle_memory = std::stod(next(i));
         else if (k == "--obstacle-memory-max") a.obstacle_memory_max = std::stod(next(i));
@@ -189,6 +191,7 @@ bool parse_args(int argc, char** argv, Args& a) {
                 "  --predict-time SEC (다른 로봇이 진행 방향으로 SEC 초 동안 갈 자리도 피한다, 기본 0 = 끔. 동시 교차용)\n"
                 "  --safety-margin M (몸체보다 사방 M 큰 안전 영역 앞쪽에 장애물이 들어오면 후진, 기본 0.05, 0 = 끔)\n"
                 "  --backoff-distance M (그때 후진할 거리, 기본 0.3. 뒤가 막히면 갈 수 있는 만큼만)\n"
+                "  --closing-horizon SEC (다른 로봇이 지금 방향·속도로 오면 SEC 초 안에 겹칠 때 선다. 둘 다 달리면 ID 가 큰 쪽이 선다. 기본 3, 0 = 끔)\n"
                 "  --yield-after SEC (다른 로봇과 정면으로 막혀 SEC 초 서 있으면 ID 가 큰 쪽이 지나온 길로 물러나 양보, 기본 6, 0 = 끔)\n"
                 "  --obstacle-memory SEC (범위 밖 정지 장애물 기억, 기본 30, 0=끔. 같은 자리에서 다시 보이면 2배) --obstacle-memory-max SEC (기본 300)\n"
                 "  --no-smooth-path (곡선 주행 끄기 = 코너마다 정지·회전, 비교용)\n"
@@ -390,6 +393,7 @@ int main(int argc, char** argv) {
     executor.safety_margin = std::max(0.0, args.safety_margin);
     executor.backoff_distance = std::max(0.0, args.backoff_distance);
     executor.yield_after = std::max(0.0, args.yield_after);
+    executor.closing_horizon = std::max(0.0, args.closing_horizon);
     executor.local_plan_rate = args.local_plan_rate;
     executor.obstacle_memory.config.base_ttl = args.obstacle_memory;
     executor.obstacle_memory.config.max_ttl = args.obstacle_memory_max;

@@ -142,3 +142,38 @@ TEST(yield_lower_id_waits_in_place) {
     run(*ex, {p}, 12.0);
     CHECK(std::abs(ex->build_state(3, 0.0).pose.x - held) < 0.1);
 }
+
+namespace {
+// 내 경로를 직각으로 가로지르는 로봇을 dt 마다 진행시키며 돌린다. 몸체가 겹친 적이 있으면 true
+bool run_crossing(OrderExecutor& ex, PeerRobot& p, double seconds, double& min_gap) {
+    bool touched = false;
+    for (double t = 0; t < seconds; t += 0.05) {
+        ex.sync_world({}, {p});
+        ex.tick(0.05);
+        p.x += p.v * 0.05 * std::cos(p.theta);
+        p.y += p.v * 0.05 * std::sin(p.theta);
+        const State s = ex.build_state(1, 0.0);
+        const OrientedBox me{s.pose.x, s.pose.y, s.pose.theta, 0.7, 0.5};
+        if (boxes_overlap(me, OrientedBox{p.x, p.y, p.theta, p.length, p.width})) touched = true;
+        min_gap = std::min(min_gap, std::hypot(p.x - s.pose.x, p.y - s.pose.y));
+    }
+    return touched;
+}
+}  // namespace
+
+TEST(closing_guard_higher_id_holds_for_crossing_robot) {
+    auto exp = make_exec();   // AMR-T
+    auto& ex = *exp;
+    Order o = forward_order();
+    o.nodes[0].position = Pose{12.0, 1.0, 0.0};
+    CHECK(ex.accept_order(o));
+    run(ex, {}, 3.0);
+    const double x0 = ex.build_state(1, 0.0).pose.x;
+    PeerRobot p = peer(x0 + 3.0, 4.0, -M_PI / 2);   // 3 초 뒤 교차점에서 만난다. AMR-P < AMR-T: 내가 선다
+    p.v = 1.0;
+    double gap = 1e9;
+    CHECK(!run_crossing(ex, p, 10.0, gap));
+    CHECK(gap > 0.7);
+    run(ex, {}, 15.0);
+    CHECK(std::abs(ex.build_state(2, 0.0).pose.x - 12.0) < 0.1);
+}

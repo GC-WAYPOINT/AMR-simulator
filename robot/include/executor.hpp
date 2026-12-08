@@ -57,6 +57,10 @@ public:
     double yield_after = 6.0;
     double yield_step = 3.0;
     double yield_max = 12.0;
+    // 접근 예측 정지: 다른 로봇이 지금 방향·속도로, 나는 내 경로를 따라 가면 closing_horizon 초 안에 안전 영역이
+    // 겹칠 때 선다. 둘 다 달리면 ID 가 큰 쪽만 서고(작은 쪽은 지나간다), 1 초 안에 닿으면 둘 다 선다.
+    // 동시에 우회로를 다시 그린 두 로봇이 서로의 새 경로로 들어가 부딪히던 것을 막는다. 0 = 끔
+    double closing_horizon = 3.0;
     SmoothParams smooth;
     ObstacleMemory obstacle_memory; // 범위 밖 정지 장애물 기억 (--obstacle-memory)
     LocalPlanner local_planner;     // 장애물 우회 (config.radius = --local-plan-radius)
@@ -250,6 +254,7 @@ private:
     // 안전 영역 후진 (safety_margin). 다른 로봇은 감지용 경계 상자 대신 실제 회전 몸체로 본다
     std::map<std::string, OrientedBox> peer_boxes_;  // "robot:{id}" -> 참 자세 몸체
     double backoff_cooldown_ = 0.0;                    // 후진을 마치거나 못 한 뒤 다시 판단하기까지 (s)
+    std::string closing_with_;                         // 접근 예측으로 서 있게 한 상대 ("robot:{id}")
     std::map<std::string, double> peer_speed_;         // "robot:{id}" -> 진행 방향 속도 (m/s)
     // 정면 양보 상태
     std::deque<std::pair<double, double>> trail_;      // 지나온 길 (추정 좌표, 0.3 m 간격, 뒤가 최근)
@@ -273,6 +278,8 @@ private:
     OrientedBox obstacle_box(const DynamicObstacle& o) const;
     // 안전 영역 앞쪽에 장애물이 있으면 후진(straight_ BACKOFF)을 건다. true 면 이번 tick 은 후진 시작으로 끝났다
     bool try_backoff(double dt, const std::vector<DynamicObstacle>& detected);
+    // 접근 예측 (closing_horizon): 곧 다른 로봇과 겹칠 것이면 선다. true 면 이번 tick 은 정지로 끝났다
+    bool guard_closing(double dt);
     // 참 자세 (x, y, th) 로 뒤로 물러난 자리가 벽·점유 존·뒤쪽 장애물에 걸리지 않는가
     bool backoff_pose_clear(double x, double y, double th, const std::vector<DynamicObstacle>& obstacles) const;
     void tick_logic(double dt);

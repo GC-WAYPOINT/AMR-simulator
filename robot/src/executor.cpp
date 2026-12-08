@@ -50,6 +50,10 @@ constexpr double kContactMovingSpeed = 0.05;
 constexpr double kBackoffCooldown = 1.0;  // 후진을 마치거나 못 한 뒤 안전 영역을 다시 보기까지 (s)
 constexpr double kBackoffStep = 0.05;     // 후진 거리를 이 간격으로 늘려 가며 뒤를 확인한다 (m)
 constexpr double kPredictMinSpeed = 0.1;
+constexpr double kClosingMinSpeed = 0.3;   // 접근 예측: 서 있을 때 가정하는 출발 속도 (m/s)
+constexpr double kClosingBuffer = 0.1;     // 접근 예측: 안전 영역에 더하는 여유 (m)
+constexpr double kClosingStep = 0.1;       // 접근 예측 시간 간격 (s)
+constexpr double kClosingImminent = 1.0;   // 이보다 빨리 닿으면 ID 와 상관없이 둘 다 선다 (s)
 constexpr double kTrailSpacing = 0.3;       // 지나온 길 기록 간격 (m)
 constexpr size_t kTrailMax = 60;            // 지나온 길 기록 개수 (약 18 m)
 constexpr double kYieldPeerRange = 3.0;     // 이 거리 안에서 마주 선 로봇만 양보 대상으로 본다 (m)
@@ -601,6 +605,7 @@ void OrderExecutor::tick_logic(double dt) {
     }
     blocked_by_.clear();
     blocked_for_ = 0.0;
+    if (guard_closing(dt)) return;
 
     double prev_x = physics->x(), prev_y = physics->y();  // 충돌 롤백은 참 자세 기준
     auto kin_state = kinematics.step(dt);
@@ -844,6 +849,68 @@ bool OrderExecutor::try_backoff(double dt, const std::vector<DynamicObstacle>& d
     kinematics.set_path({});
     detour_active_ = false;
     set_busy(BusySubState::MOVING);
+    return true;
+}
+
+bool OrderExecutor::guard_closing(double dt) {
+    if (closing_horizon <= 0 || peer_boxes_.empty()) return false;
+    const auto ks = kinematics.get_state();
+    // 내 경로 (추정 자세 기준). 정지 중이어도 출발하면 닿을지 보려고 최소 속도를 둔다
+    std::vector<LpPoint> pts = {{kinematics.x, kinematics.y}};
+    for (auto& p : ks.local_path) pts.push_back(p);
+    if (pts.size() < 2) return false;
+    const double v_me = std::max(std::abs(ks.velocity), kClosingMinSpeed);
+    const double m = safety_margin + kClosingBuffer;
+    // 경로 위 거리 s 의 자리와 방향
+    auto at = [&](double s, double& x, double& y, double& th) {
+        for (size_t i = 1; i < pts.size(); ++i) {
+            const double dx = pts[i].first - pts[i - 1].first, dy = pts[i].second - pts[i - 1].second;
+            const double L = std::hypot(dx, dy);
+            if (L < 1e-6) continue;
+            th = std::atan2(dy, dx);
+            if (s <= L || i + 1 == pts.size()) {
+                const double u = std::min(s, L) / L;
+                x = pts[i - 1].first + u * dx; y = pts[i - 1].second + u * dy;
+                return;
+            }
+            s -= L;
+        }
+        x = pts.back().first; y = pts.back().second;
+    };
+    std::string hit;
+    double hit_t = 0.0;
+    for (auto& [id, b] : peer_boxes_) {
+        const double vp = peer_speed_.count(id) ? peer_speed_.at(id) : 0.0;
+        if (std::abs(vp) <= kYieldPeerMoving) continue;   // 서 있는 로봇은 장애물 처리·후진이 맡는다
+        if (std::hypot(b.x - kinematics.x, b.y - kinematics.y) > closing_horizon * (v_me + std::abs(vp)) + 2.0) continue;
+        const OrientedBox now_me{kinematics.x, kinematics.y, kinematics.theta, robot_length + 2 * m, robot_width + 2 * m};
+        if (boxes_overlap(now_me, OrientedBox{b.x, b.y, b.theta, b.length + 2 * m, b.width + 2 * m})) continue;  // 이미 붙음: 후진이 맡는다
+        for (double t = kClosingStep; t <= closing_horizon + 1e-9; t += kClosingStep) {
+            double x = 0, y = 0, th = kinematics.theta;
+            at(v_me * t, x, y, th);
+            const OrientedBox me{x, y, th, robot_length + 2 * m, robot_width + 2 * m};
+            const OrientedBox pb{b.x + vp * t * std::cos(b.theta), b.y + vp * t * std::sin(b.theta), b.theta, b.length, b.width};
+            if (!boxes_overlap(me, pb)) continue;
+            if (!point_ahead(me, pb.x, pb.y)) break;     // 뒤에서 오는 로봇: 서도 소용없다
+            hit = id; hit_t = t;
+            break;
+        }
+        if (hit.empty()) continue;
+        // 둘 다 달린다: 곧 닿지 않으면 ID 가 큰 쪽만 선다
+        if (hit_t > kClosingImminent && robot_id < hit.substr(6)) { hit.clear(); continue; }
+        break;
+    }
+    if (hit.empty()) {
+        if (!closing_with_.empty()) log::info("[%s] closing clear: %s", robot_id.c_str(), closing_with_.c_str());
+        closing_with_.clear();
+        return false;
+    }
+    if (closing_with_ != hit)
+        log::info("[%s] closing on %s in %.1f s: holding", robot_id.c_str(), hit.c_str(), hit_t);
+    closing_with_ = hit;
+    auto kin_state = kinematics.hold(dt);
+    battery.step(dt, kin_state.velocity);
+    set_busy(BusySubState::WAITING);
     return true;
 }
 

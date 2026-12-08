@@ -167,7 +167,9 @@ build/bin/place_obstacle --world --clear --obstacle-id box
 
 정면 양보: 두 로봇이 좁은 통로에서 마주 보고 막혀 둘 다 `--yield-after`(기본 6 초) 넘게 서 있으면 ID 가 큰 쪽이 지나온 길을 되짚어 3 m 씩(최대 12 m) 물러나 상대가 지나갈 때까지 기다린 뒤 다시 계획한다. 0 이면 끈다.
 
-한계: 기본값에서는 이동 예측이 없어서 두 로봇이 같은 시각에 직각으로 교차하면 늦게 반응해 `COLLISION` 이 나거나 맞닿은 채 서로 기다린다. `--predict-time 2` 를 주면 다른 로봇이 진행 방향으로 2초 동안 갈 자리(쓸고 가는 몸체의 경계 상자)도 장애물로 보고 미리 우회·대기한다 (EXT-09, 계획에만 쓰고 충돌 판정에서는 뺀다. `scripts/scenarios/crossing_predict.json` 통과). FMS 교통 관제와의 상호작용을 아직 실험하지 않아 기본은 꺼 두었다
+접근 예측 정지: 달리는 다른 로봇이 지금 방향·속도로 오면 `--closing-horizon`(기본 3 초) 안에 안전 영역이 겹칠 때 선다. 둘 다 달리면 ID 가 큰 쪽이 서고, 1 초 안에 닿으면 둘 다 선다. 0 이면 끈다.
+
+같은 시각 직각 교차: 경로 막힘 판정은 상대의 지금 위치만 보지만, 접근 예측 정지(`--closing-horizon`, 기본 3 초)가 한쪽을 세워 충돌을 막는다. `--predict-time 2` 를 주면 다른 로봇이 진행 방향으로 2초 동안 갈 자리(쓸고 가는 몸체의 경계 상자)도 장애물로 보고 미리 우회·대기한다 (EXT-09, 계획에만 쓰고 충돌 판정에서는 뺀다. `scripts/scenarios/crossing_predict.json` 통과). FMS 교통 관제와의 상호작용을 아직 실험하지 않아 기본은 꺼 두었다
 (`scripts/scenarios/crossing.json`). 통과 폭이 없는 복도에서 마주치면 둘 다 기다린다. 이런 상황은 FMS 교통 관제가 막아야 한다.
 
 ### 다중 로봇 시나리오 (`tools/run_scenario.py`)
@@ -187,7 +189,7 @@ build/bin/place_obstacle --world --clear --obstacle-id box
 | `parked` | 직선 경로 한가운데 서 있는 로봇을 돌아간다 |
 | `late_join` | 월드 장애물을 먼저 놓고 로봇을 나중에 띄운다 |
 | `crossing_staggered` | 직각으로 만나는 경로를 3 초 차이로 지난다 |
-| `crossing` | 같은 시각에 직각으로 교차한다. **알려진 한계라 지금은 실패한다** |
+| `crossing` | 같은 시각에 직각으로 교차한다 (접근 예측 정지로 통과) |
 
 형식(`robots`, `obstacles`, `orders`, `expect`, 시각은 시뮬 초)은 `tools/run_scenario.py` 맨 위 설명에 있다. 런처에는 "다중 로봇 시나리오" 항목이 있다.
 
@@ -544,4 +546,4 @@ Qt 는 메인스레드 전용이라 `--gui` 주면 tick/MQTT 루프를 백그라
 
 - 로봇 자체를 장애물로 인식 (해결: 로봇 간 인식)
     예전에는 로봇끼리 서로를 못 봐서 겹쳐 지나갔다. 이제 같은 브로커의 로봇을 장애물로 인식해 피하고, 몸체가 겹치면 `COLLISION` 이 난다.
-    남은 한계: 기본값에서는 이동 예측이 없어서 같은 시각에 직각으로 교차하면 늦게 반응한다 (`scripts/scenarios/crossing.json` 이 실패한다, `--predict-time` 을 켜면 `crossing_predict.json` 통과). 통과 폭이 없는 복도에서 마주치면 둘 다 기다린다. FMS 관제로 막아야 하는 상황이다.
+    같은 시각 직각 교차(`scripts/scenarios/crossing.json`)는 접근 예측 정지(`--closing-horizon`)로 통과한다 (`--predict-time` 을 켜면 `crossing_predict.json` 처럼 미리 우회한다). 통과 폭이 없는 복도에서 마주치면 둘 다 기다린다. FMS 관제로 막아야 하는 상황이다.
