@@ -254,7 +254,8 @@ private:
     // 안전 영역 후진 (safety_margin). 다른 로봇은 감지용 경계 상자 대신 실제 회전 몸체로 본다
     std::map<std::string, OrientedBox> peer_boxes_;  // "robot:{id}" -> 참 자세 몸체
     double backoff_cooldown_ = 0.0;                    // 후진을 마치거나 못 한 뒤 다시 판단하기까지 (s)
-    std::string closing_with_;                         // 접근 예측으로 서 있게 한 상대 ("robot:{id}")
+    std::string closing_with_;                         // 접근 예측으로 마지막에 서 있게 한 상대 ("robot:{id}")
+    double closing_log_cooldown_ = 0.0;
     std::map<std::string, double> peer_speed_;         // "robot:{id}" -> 진행 방향 속도 (m/s)
     // 정면 양보 상태
     std::deque<std::pair<double, double>> trail_;      // 지나온 길 (추정 좌표, 0.3 m 간격, 뒤가 최근)

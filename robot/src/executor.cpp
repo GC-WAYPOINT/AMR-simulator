@@ -50,6 +50,7 @@ constexpr double kContactMovingSpeed = 0.05;
 constexpr double kBackoffCooldown = 1.0;  // 후진을 마치거나 못 한 뒤 안전 영역을 다시 보기까지 (s)
 constexpr double kBackoffStep = 0.05;     // 후진 거리를 이 간격으로 늘려 가며 뒤를 확인한다 (m)
 constexpr double kPredictMinSpeed = 0.1;
+constexpr double kDockContactReach = 0.08;  // 도킹 진입 중 벽에 닿아도 접점으로 칠 목표까지 거리 (m)
 constexpr double kClosingMinSpeed = 0.3;   // 접근 예측: 서 있을 때 가정하는 출발 속도 (m/s)
 constexpr double kClosingBuffer = 0.1;     // 접근 예측: 안전 영역에 더하는 여유 (m)
 constexpr double kClosingStep = 0.1;       // 접근 예측 시간 간격 (s)
@@ -900,13 +901,13 @@ bool OrderExecutor::guard_closing(double dt) {
         if (hit_t > kClosingImminent && robot_id < hit.substr(6)) { hit.clear(); continue; }
         break;
     }
-    if (hit.empty()) {
-        if (!closing_with_.empty()) log::info("[%s] closing clear: %s", robot_id.c_str(), closing_with_.c_str());
-        closing_with_.clear();
-        return false;
-    }
-    if (closing_with_ != hit)
+    closing_log_cooldown_ = std::max(0.0, closing_log_cooldown_ - dt);
+    if (hit.empty()) return false;
+    // 섰다 풀렸다를 되풀이하므로 같은 상대는 5 초에 한 번만 남긴다
+    if (closing_with_ != hit || closing_log_cooldown_ <= 0) {
         log::info("[%s] closing on %s in %.1f s: holding", robot_id.c_str(), hit.c_str(), hit_t);
+        closing_log_cooldown_ = 5.0;
+    }
     closing_with_ = hit;
     auto kin_state = kinematics.hold(dt);
     battery.step(dt, kin_state.velocity);
@@ -1199,6 +1200,17 @@ void OrderExecutor::tick_straight(double dt, const std::vector<DynamicObstacle>&
     double prev_x = physics->x(), prev_y = physics->y();  // 충돌 롤백은 참 자세 기준
     auto kin_state = kinematics.step(dt);
     battery.step(dt, kin_state.velocity);
+    // 도킹 진입 끝: 충전기 뒤 벽에 앞이 닿았고 목표 근처면 접점에 닿은 것으로 보고 멈춘다 (실제 로봇도 접촉으로 도킹을
+    // 끝낸다). 충전기 자리가 벽에 바짝 붙은 맵(cleanroom2 충전소 A~F, 앞면과 벽 사이 1 cm)에서 위치 추정 오차 몇 cm
+    // 때문에 몸체가 벽을 미는 것을 충돌로 치던 것을 막는다. 멀리서 닿으면 그대로 충돌이다.
+    if (m.purpose == StraightPurpose::DOCK_IN && kinematics.collided() &&
+        std::hypot(physics->x() - m.tx, physics->y() - m.ty) <= kDockContactReach) {
+        log::info("[%s] dock: front touched the wall %.3f m before the target, treating as contact", robot_id.c_str(),
+                  std::hypot(physics->x() - m.tx, physics->y() - m.ty));
+        kinematics.emergency_stop();
+        finish_straight();
+        return;
+    }
     if (check_collision(kin_state.x, kin_state.y, prev_x, prev_y)) return;
     if (!kinematics.straight_active()) finish_straight();
 }

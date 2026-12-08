@@ -138,6 +138,7 @@ def main():
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--idle-drain", type=float, default=0.01, help="로봇 --battery-idle-drain (%%/s)")
     ap.add_argument("--move-drain", type=float, default=0.05, help="로봇 --battery-move-drain (%%/s, 최고 속도일 때)")
+    ap.add_argument("--robot-args", default="", help="robot_client 에 더 넘길 인자 (쉼표로 구분, 예: --closing-horizon,0)")
     ap.add_argument("--sensor-range", type=float, default=3.0, help="로봇 감지 범위 (m)")
     ap.add_argument("--charge-rate", type=float, default=1.0, help="로봇 충전 속도 (%%/s)")
     ap.add_argument("--battery-start", default="100,100", help="로봇 시작 배터리 범위 MIN,MAX (로봇마다 seed 로 고정)")
@@ -199,7 +200,7 @@ def main():
     route_policy = fms.get(f"/sites/{SITE}/maps/{MAP_ID}/traffic").get("route_policy")
     print("경로 정책:", route_policy, flush=True)
     robot_args = ROBOT_ARGS + ["--battery-idle-drain", str(a.idle_drain), "--battery-move-drain", str(a.move_drain),
-                               "--sensor-range", str(a.sensor_range), "--battery-charge-rate", str(a.charge_rate)]
+                               "--sensor-range", str(a.sensor_range), "--battery-charge-rate", str(a.charge_rate)] + a.robot_args.replace(",", " ").split()
     print("로봇 인자:", " ".join(robot_args), flush=True)
     lo, hi = (float(v) for v in a.battery_start.split(","))
     start_rng = random.Random(a.seed * 7919)
