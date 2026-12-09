@@ -25,7 +25,7 @@ import urllib.request
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
-FMS_DIR = REPO.parent / "AMR-fms"
+FMS_DIR = Path(os.environ.get("C2_FMS_DIR") or REPO.parent / "AMR-fms")   # 다른 작업 폴더(git worktree)의 FMS 로 시험할 때
 FMS_URL = "http://127.0.0.1:8000"
 SITE = "learn_vendor"
 MAP_ID = "1fc66b00-525b-4a3c-836b-b13d318cacbc"
