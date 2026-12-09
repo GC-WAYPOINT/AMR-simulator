@@ -29,7 +29,8 @@ FMS_DIR = Path(os.environ.get("C2_FMS_DIR") or REPO.parent / "AMR-fms")   # 다�
 FMS_URL = "http://127.0.0.1:8000"
 SITE = "learn_vendor"
 MAP_ID = "1fc66b00-525b-4a3c-836b-b13d318cacbc"
-FMS_LOG = Path("/private/tmp/claude-501/s/919011373318/scratchpad/fms_8000.log")
+FMS_LOG = Path(os.environ.get("C2_FMS_LOG") or REPO / "logs" / "fms_8000.log")   # FMS 재시작 로그(추가 기록)
+FMS_LOG.parent.mkdir(parents=True, exist_ok=True)
 
 
 def http(method, path, body=None):

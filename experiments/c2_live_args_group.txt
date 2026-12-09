@@ -1,0 +1,1 @@
+--sensor-range 7 --charge-rate 0.1 --battery-start 30,100 --profile wave --dataset --charging {"enabled":true,"opportunity":true,"idle_after":3,"low":30,"critical":15,"release":90,"min_job_charge":30} --drop-groups 하차A=1,2,3,4,5,11,12,13,14,15;하차B=6,7,8,9,10,16,17,18,19,20
