@@ -1,10 +1,14 @@
 #include "map_sync.hpp"
 
 #include <cjson/cJSON.h>
+#ifdef _WIN32
+#include <process.h>
+#else
 #include <fcntl.h>
 #include <spawn.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#endif
 
 #include <cstring>
 #include <filesystem>
@@ -14,7 +18,9 @@
 
 #include "log.hpp"
 
+#ifndef _WIN32
 extern char** environ;
+#endif
 
 namespace fs = std::filesystem;
 
@@ -223,6 +229,13 @@ bool MapSync::run_process(const std::vector<std::string>& argv, std::string* err
     for (auto& s : argv) cargv.push_back(const_cast<char*>(s.c_str()));
     cargv.push_back(nullptr);
 
+#ifdef _WIN32
+    // Windows 에서는 POSIX spawn/waitpid 대신 동기 실행을 쓴다.
+    intptr_t status = _spawnvp(_P_WAIT, cargv[0], cargv.data());
+    if (status == 0) return true;
+    if (err) *err = std::string(cargv[0]) + " 종료코드 " + std::to_string(status);
+    return false;
+#else
     pid_t pid = 0;
     posix_spawn_file_actions_t actions;
     posix_spawn_file_actions_init(&actions);
@@ -249,6 +262,7 @@ bool MapSync::run_process(const std::vector<std::string>& argv, std::string* err
             *err = std::string(cargv[0]) + " 비정상 종료";
     }
     return false;
+#endif
 }
 
 }  // namespace fms

@@ -1,6 +1,7 @@
 #include "schemas.hpp"
 
 #include <cmath>
+#include <cstdlib>
 #include <set>
 #include <unordered_set>
 

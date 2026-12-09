@@ -25,7 +25,11 @@ inline void emit(Level lvl, const char* tag, const char* fmt, va_list args) {
     if (lvl < current_level()) return;
     time_t t = time(nullptr);
     struct tm tmv;
+#ifdef _WIN32
+    localtime_s(&tmv, &t);
+#else
     localtime_r(&t, &tmv);
+#endif
     char timebuf[16];
     strftime(timebuf, sizeof(timebuf), "%H:%M:%S", &tmv);
     fprintf(stderr, "%s %-7s ", timebuf, tag);

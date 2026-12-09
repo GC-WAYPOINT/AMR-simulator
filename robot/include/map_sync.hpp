@@ -8,8 +8,8 @@
 // 워커 스레드에서 처리하고, 준비되면 tick 루프가 take_ready() 로 회수해서
 // executor 의 맵을 교체한다. 실패해도 로봇은 기존 맵으로 계속 돈다.
 //
-// HTTP/unzip 은 `curl`/`unzip` 을 fork+exec 로 호출한다 (macOS/Ubuntu 기본 탑재,
-// cmake 없는 빌드에 라이브러리 추가 안 함). shell 을 안 거치므로 url 인젝션 없음.
+// HTTP/unzip 은 `curl`/`unzip` 을 별도 프로세스로 호출한다 (Windows 는 spawn,
+// macOS/Ubuntu 는 posix_spawn). shell 을 안 거치므로 url 인젝션 없음.
 #pragma once
 
 #include <condition_variable>
@@ -100,7 +100,7 @@ private:
     void set_status(MapSyncState st, const std::string& uid, const std::string& ver,
                     const std::string& err);
 
-    // fork+exec 로 argv 실행, 종료코드 0 이면 true. mutex 무관.
+    // argv 를 shell 없이 실행, 종료코드 0 이면 true. mutex 무관.
     static bool run_process(const std::vector<std::string>& argv, std::string* err);
 };
 

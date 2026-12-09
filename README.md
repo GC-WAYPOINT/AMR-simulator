@@ -21,6 +21,35 @@
 
 ## 빌드
 
+### Windows (MSYS2 CLANG64)
+
+Windows 에서는 [MSYS2](https://www.msys2.org/)의 CLANG64 환경으로 로봇을 빌드한다.
+`C:\msys64` 에 MSYS2 를 설치하고 CLANG64 셸에서 다음 패키지를 설치한다.
+
+```bash
+pacman -Syu
+pacman -S --needed mingw-w64-clang-x86_64-clang mingw-w64-clang-x86_64-qt6-base \
+  mingw-w64-clang-x86_64-mosquitto mingw-w64-clang-x86_64-cjson \
+  mingw-w64-clang-x86_64-pkgconf make unzip
+```
+
+MuJoCo 3.16.0 Windows 휠의 `mujoco/include/mujoco/`를
+`robot/third_party/mujoco/include/mujoco/`로 복사하고, `mujoco/mujoco.dll`을
+`robot/third_party/mujoco/lib/`에 `mujoco.dll`과 `libmujoco.dll` 두 이름으로 둔다.
+CLANG64 셸에서 `make -C robot`으로 빌드한다. Python 3.11+ 가상환경에
+`requirements.txt`도 설치한다.
+
+PowerShell에서 브로커·로봇 제어판·플릿 뷰어를 함께 실행한다.
+
+```powershell
+.\start-windows.ps1
+.\start-windows.ps1 -Stop
+```
+
+기본 맵은 `maps/empty_hall1/fms_map.json`, 로봇 ID는 `AMR-001`이다.
+다른 값은 `-Map`, `-RobotId`, `-X`, `-Y`로 지정한다. 실행 기록은 `.run/`,
+브로커 로그는 `logs/windows-broker.log`에 저장된다.
+
 ### macOS
 
 ```bash

@@ -25,9 +25,8 @@ static std::string read_file(const std::string& path) {
 }
 
 static std::string dirname_of(const std::string& path) {
-    auto pos = path.find_last_of('/');
-    if (pos == std::string::npos) return ".";
-    return path.substr(0, pos);
+    const auto parent = std::filesystem::path(path).parent_path();
+    return parent.empty() ? "." : parent.string();
 }
 
 MapMetadata MapMetadata::load(const std::string& json_path) {

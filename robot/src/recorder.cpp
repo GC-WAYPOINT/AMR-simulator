@@ -32,7 +32,11 @@ Recorder::Recorder(const std::string& dir, const std::string& robot_id, const st
     char stamp[32];
     time_t now = time(nullptr);
     struct tm tmv;
+#ifdef _WIN32
+    localtime_s(&tmv, &now);
+#else
     localtime_r(&now, &tmv);
+#endif
     strftime(stamp, sizeof stamp, "%Y%m%d-%H%M%S", &tmv);
     std::string base = dir + "/" + robot_id + "_" + stamp;
     csv_path_ = base + ".csv";
