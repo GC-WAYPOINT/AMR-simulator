@@ -29,6 +29,10 @@ FMS_DIR = Path(os.environ.get("C2_FMS_DIR") or REPO.parent / "AMR-fms")   # 다�
 FMS_URL = "http://127.0.0.1:8000"
 SITE = "learn_vendor"
 MAP_ID = "1fc66b00-525b-4a3c-836b-b13d318cacbc"
+LIVE_SCRIPT = "c2_live_run.py"
+PREFIX = "AMR-C2"       # 시험 로봇 이름 앞부분 (교통 허가 정리·보고서에 쓴다)
+MAPS = {"cleanroom2": (MAP_ID, "c2_live_run.py", "AMR-C2"),
+        "angled": ("b701217f-65e6-490d-bd08-c063e86a44ad", "angled_live_run.py", "AMR-ANG")}
 FMS_LOG = Path(os.environ.get("C2_FMS_LOG") or REPO / "logs" / "fms_8000.log")   # FMS 재시작 로그(추가 기록)
 FMS_LOG.parent.mkdir(parents=True, exist_ok=True)
 
@@ -75,7 +79,7 @@ def reset_fms(log):
     path = FMS_DIR / "fms_server" / "maps" / "traffic.json"
     data = json.loads(path.read_text())
     leases = data.get("leases", {})
-    drop = [k for k, v in leases.items() if str(v.get("robot", "")).startswith("AMR-C2")]
+    drop = [k for k, v in leases.items() if str(v.get("robot", "")).startswith(PREFIX)]
     for k in drop:
         del leases[k]
     path.write_text(json.dumps(data, ensure_ascii=False))
@@ -90,7 +94,7 @@ def reset_fms(log):
         time.sleep(3)
         for j in http("GET", f"/api/v1/sites/{SITE}/jobs"):
             if j["status"] not in ("success", "failed", "canceled", "canceling") and (
-                    str(j.get("robot_id") or "").startswith("AMR-C2") or j.get("retry_of") or j["status"] == "pending"):
+                    str(j.get("robot_id") or "").startswith(PREFIX) or j.get("retry_of") or j["status"] == "pending"):
                 left += cancel(j["job_id"])
     log(f"  FMS 정리: pending {n}건 취소, 교통 허가 {len(drop)}개 삭제, 재시작 후 남은 작업 {left}건 취소 ({h})")
 
@@ -134,7 +138,7 @@ def write_report(run_dir: Path, n: int, s: dict, names) -> dict:
     inc = incidents(s.get("deadlocks", []), names)
     unresolved = [i for i in inc if i["unresolved"]]
     done = sorted(s.get("per_robot_done", {}).items())
-    robots = [f"AMR-C2{i:02d}" for i in range(1, s["settings"]["robots"] + 1)]
+    robots = [f"{PREFIX}{i:02d}" for i in range(1, s["settings"]["robots"] + 1)]
     lines = [
         f"# cleanroom2 연속 운전 시험 {n}회차",
         "",
@@ -312,8 +316,11 @@ def main():
     ap.add_argument("--arms", help="경로 정책 비교: 쉼표로 나열 (예: distance,ai). seed 마다 정책을 차례로 돌린다")
     ap.add_argument("--seeds", help="쉼표로 나열한 seed (없으면 1..runs)")
     ap.add_argument("--live-args", default="", help="c2_live_run.py 에 그대로 넘길 인자 (따옴표로 묶는다)")
+    ap.add_argument("--map", choices=list(MAPS), default="cleanroom2", help="시험 맵 (cleanroom2: c2_live_run, angled: angled_live_run)")
     ap.add_argument("--rebuild", help="시험은 돌리지 않고 이 묶음 폴더의 run<N>/summary.json 으로 보고서만 다시 만든다")
     a = ap.parse_args()
+    global MAP_ID, LIVE_SCRIPT, PREFIX
+    MAP_ID, LIVE_SCRIPT, PREFIX = MAPS[a.map]
     if a.rebuild:
         out = Path(a.rebuild)
         names = zone_names()
@@ -322,7 +329,7 @@ def main():
         write_batch_report(out, rows, a.minutes, a.runs)
         print(f"보고서 {len(rows)}개 다시 만듦: {out / 'batch_report.md'}")
         return 0
-    out = REPO / "logs" / f"c2batch_{time.strftime('%m%d_%H%M%S')}"
+    out = REPO / "logs" / f"{'c2batch' if a.map == 'cleanroom2' else a.map + 'batch'}_{time.strftime('%m%d_%H%M%S')}"
     out.mkdir(parents=True)
     batch_log = open(out / "batch.log", "a")
 
@@ -345,7 +352,7 @@ def main():
         log(f"== {n}회차 준비")
         reset_fms(log)
         log(f"== {n}회차 시작 (seed {seed}" + (f", 경로 정책 {arm})" if arm else ")"))
-        cmd = [str(REPO / ".venv/bin/python"), "-u", str(REPO / "experiments/c2_live_run.py"), "--robots", str(a.robots),
+        cmd = [str(REPO / ".venv/bin/python"), "-u", str(REPO / "experiments" / LIVE_SCRIPT), "--robots", str(a.robots),
                "--minutes", str(a.minutes), "--interval", str(a.interval), "--max-pending", str(a.max_pending),
                "--seed", str(seed), "--logs", str(run_dir),
                "--idle-drain", str(a.idle_drain), "--move-drain", str(a.move_drain)] + (["--viewer"] if a.viewer else []) \
