@@ -99,7 +99,8 @@ scripts/launch.sh                                       # 인터랙티브 실행
 ```
 
 옵션은 `build/bin/robot_client --help`. 브로커 주소는 `--host`/`--port` (기본
-localhost:1883). `scripts/launch.sh`는 리포 루트 `maps/`에서 맵을 찾는다.
+localhost:1883). 시작할 때 브로커가 없으면 끝내지 않고 1·2·4…최대 10초 간격으로 다시 붙는다. 20초 안에 접속이 4번 넘게
+끊기면 같은 `--id` 의 다른 프로세스가 있다고 보고 `duplicate robot id suspected` 를 로그에 남긴다. `scripts/launch.sh`는 리포 루트 `maps/`에서 맵을 찾는다.
 
 ### 로컬라이징 / 충전기 / 배터리
 
@@ -524,8 +525,12 @@ build/bin/robot_client --id AMR-001 --map maps/factory_angled/fms_map.json --x 9
   기록 파일(`--record`)의 `fault` 열에 남는다. 난수는 `--seed` + 로봇 ID 로 고정된다.
 - `errors[]` 보고 (설계서 8.4): `NO_PATH`·`COLLISION`·주입 문자열(FATAL), `LOW_BATTERY`(WARNING), `BATTERY_CRITICAL`·`BATTERY_DEPLETED`(FATAL),
   `DOCK_FAILED`·`CHARGE_FAILED`·`TRAFFIC_BLOCKED`(FATAL), `LOCALIZATION_FAILED`(WARNING), 그리고
-  `ORDER_REJECTED`(WARNING, 상태 부적합·배터리 위험으로 오더 거절. 다음 오더를 받으면 지움),
-  `MAP_SYNC_FAILED`(WARNING, SET_MAP 다운로드·압축 해제 실패. 새 맵으로 바뀌면 지움). WARNING 은 작업 수락을 막지 않는다.
+  `ORDER_REJECTED`(WARNING, 상태 부적합·배터리 위험·이어 붙지 않는 오더 갱신으로 거절. 다음 오더를 받으면 지움, 위치를 몰라
+  거절한 것은 LOCALIZED 가 되면 지움), `MAP_SYNC_FAILED`(WARNING, SET_MAP 다운로드·압축 해제 실패. 새 맵으로 바뀌면 지움),
+  `BLOCKED`(WARNING, 장애물·다른 로봇에 60초 넘게 막혀 서 있음. 움직이거나 오더가 끝나면 지움). WARNING 은 작업 수락을 막지 않는다.
+- 오더 갱신(같은 `order_id`, 더 큰 `order_update_id`)은 지나온 노드를 바꿀 수 없다 (VDA 5050). 처음부터 전체 목록(지나온 노드가
+  같은 `node_id`·`sequence_id`)이거나 마지막으로 지나온 노드에서 시작하는 이어 붙이기만 받고, 아니면 `ORDER_REJECTED` 후 기존 오더를 계속한다.
+- `header_id` 는 토픽(state·connection·factsheet·navigation)마다 따로 1씩 센다. State 는 남는 시간을 다음 주기로 넘겨 평균 5 Hz 를 지킨다.
 
 ## 맵 동기화 (SET_MAP 다운로더)
 

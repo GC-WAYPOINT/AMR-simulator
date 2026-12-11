@@ -44,7 +44,12 @@ public:
     void publish_online();
     // 로봇 사양. 접속(재접속)할 때마다 retained 로 다시 낸다. robot_id 는 발행할 때 채운다.
     void set_factsheet(const Factsheet& factsheet);
-    long long next_header_id() { return ++header_id_; }
+    // VDA 5050 headerId 는 토픽마다 따로 1씩 센다 (QA D-25). 뷰어 전용 디버그 토픽도 각자 센다.
+    enum class Topic { State, Connection, Factsheet, Navigation };
+    long long next_header_id(Topic topic) { return ++header_ids_[(int)topic]; }
+    // 짧은 시간에 접속이 반복해서 끊기면 같은 robot_id 의 다른 프로세스가 브로커에서 서로를 밀어내는 중일 수 있다
+    // (같은 client id 는 브로커가 먼저 붙은 쪽을 끊는다, QA D-12)
+    bool id_conflict_suspected() const { return id_conflict_.load(); }
 
     std::vector<Incoming> drain();
 
@@ -60,7 +65,9 @@ public:
 private:
     std::string robot_id_, host_;
     int port_, keepalive_;
-    long long header_id_ = 0;
+    long long header_ids_[4] = {0, 0, 0, 0};
+    std::atomic<bool> id_conflict_{false};
+    std::deque<std::chrono::steady_clock::time_point> drops_;   // 최근 비정상 끊김 시각
     std::atomic<bool> connected_{false};
     mosquitto* mosq_ = nullptr;
 

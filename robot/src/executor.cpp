@@ -294,9 +294,35 @@ bool OrderExecutor::accept_order(const Order& order) {
 }
 
 bool OrderExecutor::apply_order_update(const Order& order) {
+    // VDA 5050: 갱신은 이미 지나온 노드를 바꾸거나 지울 수 없다. 두 형태를 받는다 (QA D-05)
+    //  (a) 처음부터 전체 목록: 지나온 노드가 같은 node_id·sequence_id 로 그대로 있다 (FMS 교통 허가 확장)
+    //  (b) 이어 붙이기: 첫 노드가 마지막으로 지나온 노드다 -> 지나온 앞부분 + 새 목록
+    // 어느 쪽도 아니면 거절하고 기존 오더를 계속한다. 예전에는 그대로 받아 current_index_ 가 목록 끝을 넘어
+    // 목적지에 가지 않은 채 오류 없이 오더를 끝냈다.
+    auto same = [](const OrderNode& a, const OrderNode& b) {
+        return a.node_id == b.node_id && a.sequence_id == b.sequence_id;
+    };
+    const int passed = std::min(current_index_, (int)nodes_.size());
+    std::vector<OrderNode> merged;
+    bool full = (int)order.nodes.size() > passed;
+    for (int i = 0; full && i < passed; ++i)
+        if (!same(order.nodes[i], nodes_[i])) full = false;
+    if (full) {
+        merged = order.nodes;
+    } else if (passed > 0 && !order.nodes.empty() && same(order.nodes.front(), nodes_[passed - 1])) {
+        merged.assign(nodes_.begin(), nodes_.begin() + (passed - 1));
+        merged.insert(merged.end(), order.nodes.begin(), order.nodes.end());
+    } else {
+        char why[160];
+        std::snprintf(why, sizeof why, "update does not continue the order: %zu nodes, %d already passed (last %s)",
+                      order.nodes.size(), passed, passed > 0 ? nodes_[passed - 1].node_id.c_str() : "-");
+        reject_order(order, why);
+        return false;
+    }
+    std::erase_if(errors_, [](const ErrorInfo& e) { return e.error_type == "ORDER_REJECTED"; });
     size_t old_len = nodes_.size();
     order_update_id_ = order.order_update_id;
-    nodes_ = order.nodes;
+    nodes_ = std::move(merged);
     nav_changed();
     for (auto& n : nodes_) {
         if (!n.action) continue;
@@ -602,8 +628,22 @@ void OrderExecutor::tick_logic(double dt) {
     if (try_backoff(dt, detected)) return;
     if (handle_obstacles(dt, known)) {
         note_blocked(dt, detected);
+        // 장애물·다른 로봇에 막혀 오래 서 있으면 경고로 알린다. 로봇끼리 양보만으로는 좁은 통로 3대 대향 같은
+        // 교착이 풀리지 않을 수 있고(교통 제어는 FMS 몫), 보고가 없으면 FMS·운영자가 알 수 없다 (QA D-26)
+        stuck_for_ += dt;
+        if (stuck_for_ >= kStuckWarnAfter && !stuck_warned_) {
+            stuck_warned_ = true;
+            char desc[96];
+            std::snprintf(desc, sizeof desc, "blocked by obstacles for %.0f s at (%.2f, %.2f)", stuck_for_, physics->x(),
+                          physics->y());
+            set_warning("BLOCKED", desc);
+            log::warning("[%s] %s", robot_id.c_str(), desc);
+        }
         return;
     }
+    if (stuck_warned_) std::erase_if(errors_, [](const ErrorInfo& e) { return e.error_type == "BLOCKED"; });
+    stuck_for_ = 0.0;
+    stuck_warned_ = false;
     blocked_by_.clear();
     blocked_for_ = 0.0;
     if (guard_closing(dt)) return;
@@ -1453,6 +1493,9 @@ void OrderExecutor::clear_order() {
     yield_.reset();
     blocked_by_.clear();
     blocked_for_ = 0.0;
+    stuck_for_ = 0.0;
+    if (stuck_warned_) std::erase_if(errors_, [](const ErrorInfo& e) { return e.error_type == "BLOCKED"; });
+    stuck_warned_ = false;
     order_id_.clear();
     order_update_id_ = 0;
     nodes_.clear();
@@ -1522,6 +1565,10 @@ void OrderExecutor::tick_localization(double dt) {
         kinematics.resync();
         localization_ = LocalizationState::LOCALIZED;
         loc_hint_.reset();
+        // 위치를 몰라 거절했던 오더의 경고는 이제 이유가 없다 (남아 있으면 운영자가 아직 문제가 있다고 본다)
+        std::erase_if(errors_, [](const ErrorInfo& e) {
+            return e.error_type == "ORDER_REJECTED" && e.description.find("localization=UNLOCALIZED") != std::string::npos;
+        });
         log::info("[%s] LOCALIZED at (%.3f, %.3f, %.3f), score %.3f (%d scan points)", robot_id.c_str(), r.pose.x,
                   r.pose.y, r.pose.theta, r.score, r.points);
         resume_motion();

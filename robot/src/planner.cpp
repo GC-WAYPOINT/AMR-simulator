@@ -398,7 +398,6 @@ std::vector<std::pair<double, double>> plan_path_window(
     const auto& allowed = allowed_zone_ids ? *allowed_zone_ids : empty;
     const double res = map_model.metadata.resolution;
     const int W = map_model.metadata.width_px, H = map_model.metadata.height_px;
-    const auto& full = static_wall_grid(map_model, robot_width, robot_length);
     const auto& narrow_full = static_planning_grid(map_model, robot_width);   // 예전 반폭 팽창: 출발점 주변을 열 때만 쓴다
 
     auto c_px = map_model.world_to_pixel(center.first, center.second);
@@ -407,37 +406,12 @@ std::vector<std::pair<double, double>> plan_path_window(
     const int y0 = std::max(0, c_px.second - r_px), y1 = std::min(H - 1, c_px.second + r_px);
     if (x0 > x1 || y0 > y1) throw PlanningError("local window is outside the map");
     const int ww = x1 - x0 + 1, hh = y1 - y0 + 1;
-    std::vector<uint8_t> grid((size_t)ww * hh);
-    for (int y = 0; y < hh; ++y)
-        std::copy(full.begin() + (size_t)(y0 + y) * W + x0, full.begin() + (size_t)(y0 + y) * W + x0 + ww, grid.begin() + (size_t)y * ww);
-    // 감지된 장애물 (+ 로봇 반폭) 을 막힘으로
-    const double margin = robot_width / 2;
-    for (auto& [ox, oy, ow, oh] : obstacles) {
-        auto a = map_model.world_to_pixel(ox - ow / 2 - margin, oy - oh / 2 - margin);
-        auto b = map_model.world_to_pixel(ox + ow / 2 + margin, oy + oh / 2 + margin);
-        int ax = std::max(x0, std::min(a.first, b.first)), bx = std::min(x1, std::max(a.first, b.first));
-        int ay = std::max(y0, std::min(a.second, b.second)), by = std::min(y1, std::max(a.second, b.second));
-        for (int y = ay; y <= by; ++y) for (int x = ax; x <= bx; ++x) grid[(size_t)(y - y0) * ww + (x - x0)] = 0;
-    }
-    map_model.block_zones(grid, x0, y0, ww, hh, robot_width, robot_length, allowed);
     auto s_px = map_model.world_to_pixel(start.first, start.second);
     auto g_px = map_model.world_to_pixel(goal.first, goal.second);
     Px s{s_px.first - x0, s_px.second - y0}, g{g_px.first - x0, g_px.second - y0};
     if (s.first < 0 || s.first >= ww || s.second < 0 || s.second >= hh || g.first < 0 || g.first >= ww || g.second < 0 || g.second >= hh)
         throw PlanningError("start or goal is outside the local window");
     if (s == g) return {goal};
-    {   // 이미 장애물 여유 안쪽에 들어와 있어도 빠져나갈 수 있게, 시작점 주변 0.3 m 는 정적으로 비어 있으면 연다
-        const int rr = (int)std::ceil(0.3 / res);
-        for (int dy = -rr; dy <= rr; ++dy) for (int dx = -rr; dx <= rr; ++dx) {
-            int x = s.first + dx, y = s.second + dy;
-            if (dx * dx + dy * dy > rr * rr || x < 0 || x >= ww || y < 0 || y >= hh) continue;
-            const auto p = map_model.pixel_to_world(x + x0, y + y0);
-            if (narrow_full[(size_t)(y + y0) * W + (x + x0)] == 2 && !map_model.zone_blocked(p.first, p.second, 0.0, 0.0, allowed))
-                grid[(size_t)y * ww + x] = 2;
-        }
-    }
-    grid[(size_t)s.second * ww + s.first] = 2;  // 시작/끝 칸은 항상 통과 가능 (plan_path 와 같은 규칙)
-    grid[(size_t)g.second * ww + g.first] = 2;
 
     const bool centered = clearance && centering && centering->enabled && centering->weight > 0 && centering->reach > 0;
     const double reach_px = centered ? centering->reach / res : 0.0;
@@ -446,7 +420,41 @@ std::vector<std::pair<double, double>> plan_path_window(
         double gap = 1.0 - d / reach_px;
         return 1.0 + centering->weight * gap * gap;
     };
-    auto path_px = astar(s, g, grid, ww, hh, centered ? &factor : nullptr);
+    // 벽 여유는 plan_path 와 같은 순서로 줄인다: 외접원 + 10 cm -> 외접원 -> 반폭. 예전에는 첫 단계만 써서 좁은 곳에서
+    // 우회·복귀 경로를 못 찾아 물리 시험 reroute·memory·shortcut 이 깨졌다 (d92cb05 회귀, QA D-10)
+    const double levels[] = {wall_inflation_radius(robot_width, robot_length), std::hypot(robot_width, robot_length) / 2,
+                             robot_width / 2};
+    std::vector<uint8_t> grid((size_t)ww * hh);
+    std::optional<std::vector<Px>> path_px;
+    for (double level : levels) {
+        const auto& full = get_inflated_grid(map_model, (int)std::ceil(level / res));
+        for (int y = 0; y < hh; ++y)
+            std::copy(full.begin() + (size_t)(y0 + y) * W + x0, full.begin() + (size_t)(y0 + y) * W + x0 + ww, grid.begin() + (size_t)y * ww);
+        // 감지된 장애물 (+ 로봇 반폭) 을 막힘으로
+        const double margin = robot_width / 2;
+        for (auto& [ox, oy, ow, oh] : obstacles) {
+            auto a = map_model.world_to_pixel(ox - ow / 2 - margin, oy - oh / 2 - margin);
+            auto b = map_model.world_to_pixel(ox + ow / 2 + margin, oy + oh / 2 + margin);
+            int ax = std::max(x0, std::min(a.first, b.first)), bx = std::min(x1, std::max(a.first, b.first));
+            int ay = std::max(y0, std::min(a.second, b.second)), by = std::min(y1, std::max(a.second, b.second));
+            for (int y = ay; y <= by; ++y) for (int x = ax; x <= bx; ++x) grid[(size_t)(y - y0) * ww + (x - x0)] = 0;
+        }
+        map_model.block_zones(grid, x0, y0, ww, hh, robot_width, robot_length, allowed);
+        {   // 이미 장애물 여유 안쪽에 들어와 있어도 빠져나갈 수 있게, 시작점 주변 0.3 m 는 정적으로 비어 있으면 연다
+            const int rr = (int)std::ceil(0.3 / res);
+            for (int dy = -rr; dy <= rr; ++dy) for (int dx = -rr; dx <= rr; ++dx) {
+                int x = s.first + dx, y = s.second + dy;
+                if (dx * dx + dy * dy > rr * rr || x < 0 || x >= ww || y < 0 || y >= hh) continue;
+                const auto p = map_model.pixel_to_world(x + x0, y + y0);
+                if (narrow_full[(size_t)(y + y0) * W + (x + x0)] == 2 && !map_model.zone_blocked(p.first, p.second, 0.0, 0.0, allowed))
+                    grid[(size_t)y * ww + x] = 2;
+            }
+        }
+        grid[(size_t)s.second * ww + s.first] = 2;  // 시작/끝 칸은 항상 통과 가능 (plan_path 와 같은 규칙)
+        grid[(size_t)g.second * ww + g.first] = 2;
+        path_px = astar(s, g, grid, ww, hh, centered ? &factor : nullptr);
+        if (path_px) break;
+    }
     if (!path_px) throw PlanningError("no detour inside the local window");
     auto wp_px = centered ? simplify_within(*path_px, grid, ww, hh, centering->tolerance / res) : simplify(*path_px, grid, ww, hh);
     std::vector<std::pair<double, double>> out;
@@ -465,17 +473,24 @@ std::vector<std::pair<double, double>> smooth_path(
     const auto& allowed = allowed_zone_ids ? *allowed_zone_ids : empty;
     // 곡선은 A* 팽창(반폭)보다 5 cm 더 넉넉한 여유를 요구한다 (추종 오차와 몸체 반지름 차이를 흡수)
     const std::vector<uint8_t> grid = planning_grid(map_model, robot_width + 2 * prm.extra_clearance, dynamic_obstacles, allowed, robot_width, robot_length);
+    // 좁은 통로(넓힌 벽 여유로는 길이 없어 plan_path 가 반폭까지 줄인 곳)의 코너는 예전 기준(반폭 + extra)으로 다시 곡선화한다
+    const std::vector<uint8_t> narrow = planning_grid(map_model, robot_width + 2 * prm.extra_clearance, dynamic_obstacles, allowed,
+                                                      robot_width, robot_length, nullptr, nullptr, robot_width / 2 + prm.extra_clearance);
     const int w = map_model.metadata.width_px, h = map_model.metadata.height_px;
     auto free_at = [&](double x, double y) {
         auto [px, py] = map_model.world_to_pixel(x, y);
         return px >= 0 && px < w && py >= 0 && py < h && grid[(size_t)py * w + px] == 2;
     };
-    return smooth_polyline(path, free_at, map_model.metadata.resolution, prm);
+    std::function<bool(double, double)> free_narrow = [&](double x, double y) {
+        auto [px, py] = map_model.world_to_pixel(x, y);
+        return px >= 0 && px < w && py >= 0 && py < h && narrow[(size_t)py * w + px] == 2;
+    };
+    return smooth_polyline(path, free_at, map_model.metadata.resolution, prm, &free_narrow);
 }
 
 std::vector<std::pair<double, double>> smooth_polyline(
     const std::vector<std::pair<double, double>>& path, const std::function<bool(double, double)>& free_at,
-    double resolution, const SmoothParams& prm) {
+    double resolution, const SmoothParams& prm, const std::function<bool(double, double)>* fallback) {
     if (path.size() < 3) return path;
     using P = std::pair<double, double>;
     std::vector<P> out = {path.front()};
@@ -489,8 +504,11 @@ std::vector<std::pair<double, double>> smooth_polyline(
         double phi = std::acos(std::clamp(ix * ox + iy * oy, -1.0, 1.0));  // 꺾임각
         if (phi < prm.min_turn || phi > prm.max_turn) { out.push_back(cur); continue; }
         // 접선 길이 d = R tan(phi/2). 이웃 코너의 곡선과 겹치지 않게 각 구간의 45% 까지만 쓴다
-        double d = std::min({prm.radius * std::tan(phi / 2), 0.45 * len_in, 0.45 * len_out});
+        const double d0 = std::min({prm.radius * std::tan(phi / 2), 0.45 * len_in, 0.45 * len_out});
         bool done = false;
+        for (int pass = 0; pass < (fallback ? 2 : 1) && !done; ++pass) {
+        const auto& ok_at = pass == 0 ? free_at : *fallback;
+        double d = d0;
         for (int attempt = 0; attempt < 4 && d >= 0.05 && !done; ++attempt, d *= 0.5) {
             const P a{cur.first - ix * d, cur.second - iy * d}, b{cur.first + ox * d, cur.second + oy * d};
             const double r_eff = d / std::tan(phi / 2);
@@ -502,8 +520,8 @@ std::vector<std::pair<double, double>> smooth_polyline(
             bool ok = true;
             for (int k = 0; k <= check && ok; ++k) {
                 double s = (double)k / check, u = 1 - s;
-                ok = free_at(u*u*u*a.first + 3*u*u*s*c1.first + 3*u*s*s*c2.first + s*s*s*b.first,
-                             u*u*u*a.second + 3*u*u*s*c1.second + 3*u*s*s*c2.second + s*s*s*b.second);
+                ok = ok_at(u*u*u*a.first + 3*u*u*s*c1.first + 3*u*s*s*c2.first + s*s*s*b.first,
+                           u*u*u*a.second + 3*u*u*s*c1.second + 3*u*s*s*c2.second + s*s*s*b.second);
             }
             if (!ok) continue;  // 곡선이 팽창 장애물에 걸린다 -> 크기를 줄여 다시
             for (int k = 0; k <= n; ++k) {
@@ -512,6 +530,7 @@ std::vector<std::pair<double, double>> smooth_polyline(
                                u*u*u*a.second + 3*u*u*s*c1.second + 3*u*s*s*c2.second + s*s*s*b.second});
             }
             done = true;
+        }
         }
         if (!done) out.push_back(cur);  // 곡선화 실패: 원래 코너 (정지·회전)
     }

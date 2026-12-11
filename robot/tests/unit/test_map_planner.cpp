@@ -333,3 +333,19 @@ TEST(map_load_reads_work_zone) {
     CHECK(m.work_blocked(2, 1.5, 0.0) && !m.work_blocked(1, 3, 0.0));
     fs::remove_all(dir);
 }
+
+// 좁은 통로 모퉁이: 넓은 기준(free_at)으로 곡선을 못 만들면 fallback(좁은 기준)으로 다시 곡선화한다 (QA D-10).
+// 예전에는 원래 코너로 남아 제자리 회전(외접원)하다 몸체가 벽에 닿았다.
+TEST(smooth_polyline_falls_back_to_narrow_clearance) {
+    const std::vector<Pt> corner = {{0.0, 0.0}, {2.0, 0.0}, {2.0, 2.0}};
+    std::function<bool(double, double)> strict = [](double x, double y) { return std::hypot(x - 2.0, y) > 0.5; };   // 코너 주변 막힘
+    std::function<bool(double, double)> narrow = [](double, double) { return true; };
+    SmoothParams prm;
+    auto plain = smooth_polyline(corner, strict, 0.05, prm);
+    CHECK(plain.size() == 3);                                   // 넓은 기준만으로는 곡선 없음
+    auto curved = smooth_polyline(corner, strict, 0.05, prm, &narrow);
+    CHECK(curved.size() > 3);                                   // 좁은 기준으로 곡선을 만든다
+    bool cut = false;                                           // 곡선은 코너 꼭짓점을 지나지 않는다
+    for (auto& p : curved) if (std::hypot(p.first - 2.0, p.second) < 1e-6) cut = true;
+    CHECK(!cut);
+}

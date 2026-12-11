@@ -55,9 +55,12 @@ std::vector<std::pair<double, double>> smooth_path(
     const std::vector<std::string>* allowed_zone_ids = nullptr, const SmoothParams& params = SmoothParams());
 
 // 곡선화 코어. free_at(x, y) 가 true 인 곳만 곡선이 지나갈 수 있다 (smooth_path 와 로컬 계획이 공유).
+// fallback 이 있으면 free_at 기준으로 곡선을 못 만든 코너만 fallback 기준(좁은 여유)으로 다시 시도한다. 좁은 통로 모퉁이에서
+// 곡선화가 실패하면 제자리 회전(외접원)으로 몸체가 벽에 닿는다 (QA D-10).
 std::vector<std::pair<double, double>> smooth_polyline(
     const std::vector<std::pair<double, double>>& path, const std::function<bool(double, double)>& free_at,
-    double resolution, const SmoothParams& params = SmoothParams());
+    double resolution, const SmoothParams& params = SmoothParams(),
+    const std::function<bool(double, double)>* fallback = nullptr);
 
 // 팽창 코어 (시험용으로 공개). grid 값 2 = FREE. 반지름 radius_px 원판 안에 비-FREE 칸이 있는 칸을 0 으로 만든다.
 std::vector<uint8_t> inflate_grid(const std::vector<uint8_t>& grid, int w, int h, int radius_px);

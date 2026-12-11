@@ -261,6 +261,9 @@ private:
     std::deque<std::pair<double, double>> trail_;      // 지나온 길 (추정 좌표, 0.3 m 간격, 뒤가 최근)
     std::string blocked_by_;                           // 지금 길을 막고 선 로봇 장애물 id
     double blocked_for_ = 0.0;
+    double stuck_for_ = 0.0;          // 장애물에 막혀 선 채로 보낸 시간 (움직이면 0)
+    bool stuck_warned_ = false;
+    static constexpr double kStuckWarnAfter = 60.0;   // 이만큼 막혀 있으면 BLOCKED 경고
     double yield_cooldown_ = 0.0;
     struct Yield {
         std::string peer;      // "robot:{id}"

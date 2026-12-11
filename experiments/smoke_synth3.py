@@ -7,7 +7,7 @@
 - 브로커·FMS HTTP 는 빈 포트를 골라 쓰고 FMS 데이터는 임시 폴더에 둔다 (1883·8000 의 다른 세션과 섞이지 않는다).
 - FMS 는 형제 폴더 ../AMR-fms (AMR_FMS_DIR 로 변경) 의 .venv 로 띄운다.
 - 검사: 두 작업 성공, 점유 존 진입 허가 2회, 실제 대기한 로봇의 대기 node 도착,
-  한쪽은 대기(queued_s > 0).
+  한쪽은 대기(traffic.wait_end seconds > 0.5).
   --no-zones 면 존 없이(조건 ①) 같은 주문을 보내고 결과만 출력한다 (1 m 통로 정면 대치로 막히는 것이 정상).
 종료 코드 0 = 통과.
 """
@@ -201,12 +201,17 @@ def main():
         reserve = [e for e in ev if e["kind"] == "traffic.reserve" and e["data"].get("lease_kind") == "zone"]
         at_wait = [e for e in ev if e["kind"] == "traffic.at_wait"]
         stalls = [e for e in ev if e["kind"] in ("traffic.stall", "traffic.deadlock")]
+        # FMS 는 대기 구간을 traffic.wait(시작) / traffic.wait_end(끝, seconds) 로 남긴다. 예전 판정이 보던
+        # traffic.reserve 의 queued_s 와 traffic.at_wait 는 더 이상 나오지 않는다 (QA T-01)
+        wait_ends = [e for e in ev if e["kind"] == "traffic.wait_end"]
         print(f"결과 ({elapsed:.0f}초): {status}")
         for e in reserve:
             print(f"  존 허가 {e['robot_id']} {e['data'].get('zone_id')}/{e['data'].get('gate_id')} queued_s={e['data'].get('queued_s')}")
         for e in at_wait:
             print(f"  대기 node 도착 {e['robot_id']} {e['data'].get('gate_id')} approach_s={e['data'].get('approach_s')} "
                   f"zone_busy={e['data'].get('zone_busy')}")
+        for e in wait_ends:
+            print(f"  대기 구간 {e['robot_id']} {e['data'].get('reason')} {e['data'].get('seconds')}s")
         for e in stalls:
             print(f"  {e['kind']} {e['robot_id']} {e['data']}")
         snap = [e["data"].get("snapshot") for e in ev if e["kind"] == "job.assigned"]
@@ -215,16 +220,10 @@ def main():
         if a.no_zones:
             ok = True
         else:
-            queued_robots = {
-                e["robot_id"] for e in reserve
-                if (e["data"].get("queued_s") or 0) > 0.5
-            }
-            waiting_robots = {e["robot_id"] for e in at_wait}
-            # 먼저 허가된 로봇은 대기 node 에 멈추기 전에 존으로 들어갈 수 있어
-            # traffic.at_wait 가 생기지 않는다. 실제로 기다린 로봇만 도착 이벤트가
-            # 있어야 한다.
+            # 정원 1 존을 양쪽에서 들어가므로 한 대는 다른 로봇이 나갈 때까지 기다려야 한다
+            waited_robots = {e["robot_id"] for e in wait_ends if (e["data"].get("seconds") or 0) > 0.5}
             ok = (all(s == "success" for s in status.values()) and len(reserve) == 2
-                  and bool(queued_robots) and queued_robots <= waiting_robots)
+                  and len(waited_robots) >= 1 and not stalls)
         print("통과" if ok else "실패", f"(로그: {logs})")
         if a.record_run:
             run_dir = a.record_run.resolve()

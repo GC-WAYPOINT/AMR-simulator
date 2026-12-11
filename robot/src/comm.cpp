@@ -21,7 +21,7 @@ RobotComm::~RobotComm() {
 
 std::string RobotComm::connection_payload(ConnectionState state) {
     Connection c;
-    c.header_id = next_header_id();
+    c.header_id = next_header_id(Topic::Connection);
     c.timestamp = std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
     c.robot_id = robot_id_;
     c.connection_state = state;
@@ -102,7 +102,7 @@ void RobotComm::publish_factsheet() {
         sheet = *factsheet_;
     }
     sheet.robot_id = robot_id_;
-    sheet.header_id = next_header_id();
+    sheet.header_id = next_header_id(Topic::Factsheet);
     sheet.timestamp = std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
     std::string payload = sheet.to_json_string();
     mosquitto_publish(mosq_, nullptr, topic_factsheet(robot_id_).c_str(), (int)payload.size(), payload.c_str(), 1,
@@ -254,7 +254,16 @@ void RobotComm::on_connect(mosquitto*, void* userdata, int rc) {
 void RobotComm::on_disconnect(mosquitto*, void* userdata, int rc) {
     auto* self = static_cast<RobotComm*>(userdata);
     self->connected_ = false;
-    if (rc != 0) log::warning("[%s] disconnected: %d (retrying)", self->robot_id_.c_str(), rc);
+    if (rc == 0) return;
+    log::warning("[%s] disconnected: %d (retrying)", self->robot_id_.c_str(), rc);
+    auto now = std::chrono::steady_clock::now();
+    std::lock_guard<std::mutex> lock(self->mutex_);
+    self->drops_.push_back(now);
+    while (!self->drops_.empty() && now - self->drops_.front() > std::chrono::seconds(20)) self->drops_.pop_front();
+    if (self->drops_.size() >= 4 && !self->id_conflict_.exchange(true))
+        log::error("[%s] duplicate robot id suspected: connection dropped %zu times in 20 s -- "
+                   "another process may be using the same --id (broker keeps only one client per id)",
+                   self->robot_id_.c_str(), self->drops_.size());
 }
 
 void RobotComm::on_message(mosquitto*, void* userdata, const mosquitto_message* msg) {

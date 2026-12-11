@@ -196,7 +196,13 @@ std::optional<std::vector<LpPoint>> LocalPlanner::detour(
             return px >= 0 && px < w && py >= 0 && py < h && grid[(size_t)py * w + px] == 2 && !inside_any({x, y}, obstacles, margin + 0.5 * config.plan_margin)
                    && !map.zone_blocked(x, y, robot_width, robot_length, allowed_ids);  // 곡선은 plan_margin 의 절반까지만 코너를 자를 수 있다
         };
-        path = smooth_polyline(path, free_at, map.metadata.resolution, *smooth);
+        const auto& narrow = static_planning_grid(map, robot_width + 2 * smooth->extra_clearance);   // 좁은 통로 코너: 예전 기준
+        std::function<bool(double, double)> free_narrow = [&](double x, double y) {
+            auto [px, py] = map.world_to_pixel(x, y);
+            return px >= 0 && px < w && py >= 0 && py < h && narrow[(size_t)py * w + px] == 2 && !inside_any({x, y}, obstacles, margin + 0.5 * config.plan_margin)
+                   && !map.zone_blocked(x, y, robot_width, robot_length, allowed_ids);
+        };
+        path = smooth_polyline(path, free_at, map.metadata.resolution, *smooth, &free_narrow);
     }
     return path;
 }
@@ -233,7 +239,13 @@ std::optional<std::vector<LpPoint>> LocalPlanner::rejoin(
             return px >= 0 && px < w && py >= 0 && py < h && wide[(size_t)py * w + px] == 2
                    && !map.zone_blocked(x, y, robot_width, robot_length, allowed);
         };
-        path = smooth_polyline(path, free_wide, map.metadata.resolution, *smooth);
+        const auto& narrow = static_planning_grid(map, robot_width + 2 * smooth->extra_clearance);   // 좁은 통로 코너: 예전 기준
+        std::function<bool(double, double)> free_narrow = [&](double x, double y) {
+            auto [px, py] = map.world_to_pixel(x, y);
+            return px >= 0 && px < w && py >= 0 && py < h && narrow[(size_t)py * w + px] == 2
+                   && !map.zone_blocked(x, y, robot_width, robot_length, allowed);
+        };
+        path = smooth_polyline(path, free_wide, map.metadata.resolution, *smooth, &free_narrow);
     }
     return path;
 }

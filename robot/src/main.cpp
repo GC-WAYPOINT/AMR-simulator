@@ -419,31 +419,35 @@ int main(int argc, char** argv) {
         comm.set_factsheet(sheet);
     }
     comm.enable_world(args.world_obstacles, args.robot_detect);
-    if (!comm.connect()) {
-        log::error("[%s] broker connection failed (%s:%d) -- is mosquitto running?", args.id.c_str(),
-                   args.host.c_str(), args.port);
-        return 1;
+    std::atomic<bool> stop_flag{false};
+    g_stop_flag = &stop_flag;
+    std::signal(SIGINT, handle_signal);
+    std::signal(SIGTERM, handle_signal);
+    // 브로커가 아직 없으면 끝내지 않고 기다린다 (1, 2, 4 .. 최대 10초 간격, QA D-11). 한 번 붙은 뒤의 끊김은
+    // libmosquitto 가 스스로 다시 붙는다.
+    for (double wait = 1.0; !comm.connect(); wait = std::min(wait * 2.0, 10.0)) {
+        log::warning("[%s] broker connection failed (%s:%d) -- is mosquitto running? retrying in %.0f s", args.id.c_str(),
+                     args.host.c_str(), args.port, wait);
+        for (double t = 0; t < wait && !stop_flag; t += 0.1) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        if (stop_flag) return 0;
     }
-    if (!comm.wait_until_connected(5.0)) {
-        log::error("[%s] broker not responding", args.id.c_str());
-        comm.disconnect();
-        return 1;
+    while (!comm.wait_until_connected(5.0)) {
+        log::warning("[%s] broker not responding yet -- still waiting", args.id.c_str());
+        if (stop_flag) {
+            comm.disconnect();
+            return 0;
+        }
     }
 
     RealtimeClock clock;
     // 오더 수신 즉시 State 발행 (경로계획 전). robot_loop 가 exec_mutex 를 잡은 채 accept_order 를 부르므로 여기서 다시 잠그지 않는다.
     executor.on_order_received = [&]() {
-        comm.publish_state(executor.build_state(comm.next_header_id(), clock.now()));
+        comm.publish_state(executor.build_state(comm.next_header_id(RobotComm::Topic::State), clock.now()));
     };
     constexpr double TICK_PERIOD = 0.05;
     constexpr double STATE_PERIOD = 0.2;
     Ticker ticker(clock, TICK_PERIOD, args.time_scale);  // 배속이면 벽시계로 더 자주 돌고 dt 는 시뮬 시간
     ticker.reset();
-
-    std::atomic<bool> stop_flag{false};
-    g_stop_flag = &stop_flag;
-    std::signal(SIGINT, handle_signal);
-    std::signal(SIGTERM, handle_signal);
 
     log::info("[%s] started. initial pose=(%.2f, %.2f, %.2f) max_velocity=%.3f m/s", args.id.c_str(), args.x, args.y,
               args.theta, max_velocity);
@@ -476,11 +480,13 @@ int main(int argc, char** argv) {
             executor.sync_world(comm.snapshot_world(), comm.snapshot_peers());  // 월드 장애물 + 다른 로봇 (꺼져 있으면 빈 목록)
             executor.tick(dt);
             since_state += dt;
-            if (auto nav = executor.take_navigation(comm.next_header_id(), clock.now())) comm.publish_navigation(*nav);
+            if (auto nav = executor.take_navigation(comm.next_header_id(RobotComm::Topic::Navigation), clock.now())) comm.publish_navigation(*nav);
             comm.publish_physics(executor.build_physics(0, clock.now()));  // 뷰어 디버그 토픽: tick 마다 (20 Hz)
             if (since_state >= STATE_PERIOD) {
-                since_state = 0.0;
-                comm.publish_state(executor.build_state(comm.next_header_id(), clock.now()));
+                // 남는 시간을 다음 주기로 넘긴다. 0 으로 되돌리면 tick 마다 쌓이는 초과분만큼 주기가 늘어
+                // 5 Hz 설계가 평균 4.4 Hz 가 됐다 (QA D-28). 크게 밀렸으면(멈춤 등) 몰아서 보내지 않는다.
+                since_state = since_state >= 2 * STATE_PERIOD ? 0.0 : since_state - STATE_PERIOD;
+                comm.publish_state(executor.build_state(comm.next_header_id(RobotComm::Topic::State), clock.now()));
             }
         }
     };
