@@ -149,6 +149,8 @@ def main():
     ap.add_argument("--charging", help="FMS 충전 정책 JSON (없으면 기본 CHARGING)")
     ap.add_argument("--route-policy", choices=["distance", "rule", "ai"], help="FMS 경로 정책 (없으면 바꾸지 않는다)")
     ap.add_argument("--profile", choices=["uniform", "surge", "wave"], default="uniform")
+    ap.add_argument("--scenario", choices=["west", "shuttle"], default="west",
+                    help="west: 서쪽 작업지점 상차 -> 호실 하차. shuttle: 호실 101~109 <-> 191~197 왕복 (남쪽 통로 1 이 최단이라 몰린다)")
     ap.add_argument("--drop-groups", default="",
                     help="하차 목적지 묶음: '이름=칸번호,...;이름=...'. 주면 오더 하차를 'group:<이름>' 으로 내고 FMS 가 칸을 고른다")
     ap.add_argument("--wave-every", type=float, default=300.0, help="wave: 묶음 오더를 내는 간격 (초)")
@@ -230,6 +232,15 @@ def main():
         print("하차 묶음:", {k: len(v) for k, v in drop_groups.items()}, flush=True)
     group_targets = [f"group:{g}" for g in drop_groups]
 
+    rooms_a = [n for n in DROP_NAMES if n.isdigit() and 101 <= int(n) <= 109]
+    rooms_b = [n for n in DROP_NAMES if n.isdigit() and 191 <= int(n) <= 197]
+
+    def next_pick_drop(elapsed):
+        if a.scenario == "shuttle":   # 한쪽 호실 무리에서 상차해 반대쪽 무리에 하차 (방향은 절반씩)
+            src, dst = (rooms_a, rooms_b) if rng.random() < 0.5 else (rooms_b, rooms_a)
+            return rng.choice(src), rng.choice(dst)
+        return rng.choice(picks), choose_drop(elapsed)
+
     def choose_drop(elapsed):
         if group_targets:
             return rng.choice(group_targets)
@@ -302,7 +313,7 @@ def main():
                 if pending >= a.max_pending:
                     cap_hit += 1
                 else:
-                    p, d = rng.choice(picks), choose_drop(now - t0)
+                    p, d = next_pick_drop(now - t0)
                     job = fms.post(f"/sites/{SITE}/jobs", {"auto_assign": True, "commands": [
                         {"type": "pickup", "target": p, "duration": PICK_S},
                         {"type": "drop", "target": d, "duration": DROP_S}]})
@@ -380,7 +391,7 @@ def main():
                    "settings": {"robots": a.robots, "interval_s": a.interval, "max_pending": a.max_pending,
                                 "seed": a.seed, "pick_s": PICK_S, "drop_s": DROP_S, "charging": charging,
                                 "robot_args": robot_args, "route_policy": route_policy, "profile": a.profile,
-                                "surge": {"cycle_s": a.surge_cycle, "len_s": a.surge_len, "drops": surge_drops,
+                                "scenario": a.scenario, "surge": {"cycle_s": a.surge_cycle, "len_s": a.surge_len, "drops": surge_drops,
                                           "share": a.surge_share} if a.profile == "surge" else None,
                                 "drop_groups": drop_groups or None,
                                 "wave": {"every_s": a.wave_every, "size": a.wave_size, "groups": a.wave_groups}

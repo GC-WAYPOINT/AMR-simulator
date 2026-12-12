@@ -32,7 +32,8 @@ MAP_ID = "1fc66b00-525b-4a3c-836b-b13d318cacbc"
 LIVE_SCRIPT = "c2_live_run.py"
 PREFIX = "AMR-C2"       # 시험 로봇 이름 앞부분 (교통 허가 정리·보고서에 쓴다)
 MAPS = {"cleanroom2": (MAP_ID, "c2_live_run.py", "AMR-C2"),
-        "angled": ("b701217f-65e6-490d-bd08-c063e86a44ad", "angled_live_run.py", "AMR-ANG")}
+        "angled": ("b701217f-65e6-490d-bd08-c063e86a44ad", "angled_live_run.py", "AMR-ANG"),
+        "corridors": ("118fa336-e266-41bf-8347-cbe3f359be22", "corridors_live_run.py", "AMR-COR")}
 FMS_LOG = Path(os.environ.get("C2_FMS_LOG") or REPO / "logs" / "fms_8000.log")   # FMS 재시작 로그(추가 기록)
 FMS_LOG.parent.mkdir(parents=True, exist_ok=True)
 
